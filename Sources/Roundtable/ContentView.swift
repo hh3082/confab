@@ -23,6 +23,19 @@ struct ContentView: View {
                 .help(showGraph ? "Hide the interaction graph" : "Show the interaction graph")
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                // Click toggles light and dark; the menu also offers Match System.
+                Menu {
+                    Picker("Appearance", selection: $ws.appearance) {
+                        ForEach(AppearanceChoice.allCases) { a in Text(a.label).tag(a) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    Label("Appearance", systemImage: ws.appearance.symbol)
+                } primaryAction: {
+                    ws.toggleAppearance()
+                }
+                .help("Switch between light and dark mode. Hold or use the arrow to match the system again.")
                 Button { o.chooseProject() } label: { Label("Open", systemImage: "folder") }
                     .help("Open another paper")
                 Button { Task { await o.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }

@@ -85,6 +85,9 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
             Toggle("Dim Earlier Messages", isOn: $dimEarlier)
+            Picker("Appearance", selection: $ws.appearance) {
+                ForEach(AppearanceChoice.allCases) { a in Text(a.label).tag(a) }
+            }
             Divider()
             Button("Smaller Text") { textSize = clampedSize(textSize - 1) }
                 .keyboardShortcut("-")

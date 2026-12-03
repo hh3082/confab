@@ -1,4 +1,32 @@
 import SwiftUI
+import AppKit
+
+/// Light or dark for this session. Every launch starts by matching the system.
+enum AppearanceChoice: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return "Match System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
 
 /// State shared by the window's columns and the menu commands.
 final class WindowState: ObservableObject {
@@ -10,6 +38,16 @@ final class WindowState: ObservableObject {
     @Published var focusRequest = 0
     /// Incremented to ask the transcript to scroll to the latest message (⌘↓).
     @Published var jumpRequest = 0
+    /// Not saved: each launch starts with .system. Applied app-wide, Settings included.
+    @Published var appearance: AppearanceChoice = .system {
+        didSet { NSApp.appearance = appearance.nsAppearance }
+    }
+
+    /// One click: switch to the opposite of what is showing now.
+    func toggleAppearance() {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        appearance = dark ? .light : .dark
+    }
 }
 
 extension Notification.Name {
