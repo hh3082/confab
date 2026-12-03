@@ -8,8 +8,13 @@ struct TranscriptColumn: View {
     @AppStorage("textSize") private var textSize = 14.0
     @AppStorage("dimEarlier") private var dimEarlier = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Whether the bottom sentinel is on screen (scroll follow and the "Latest" capsule).
+    /// Whether the column follows the newest message (scroll follow and the "Latest" capsule).
+    /// Set when the bottom of the content is in view; cleared only when the reader scrolls up.
     @State private var atBottom = true
+    /// The last content position seen by trackBottom (not observed, so scrolling does not redraw).
+    @State private var scrollMemo = ScrollMemo()
+    /// Handoff targets parsed from each message, reparsed only when its text changes.
+    @State private var handoffMemo = HandoffMemo()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,72 +94,192 @@ struct TranscriptColumn: View {
     /// About 90 characters of New York per line at any text size.
     private var measure: CGFloat { 600 * size / 14 }
 
+    /// Name of the scroll view's coordinate space, in which the content reports its position.
+    private static let scrollSpace = "transcript.reading"
+    /// Within this many points of the bottom, the column counts as at the bottom.
+    private static let followSlack: CGFloat = 32
+
     private var reading: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if o.messages.isEmpty {
-                        Text("No discussion yet. Your message goes to the models connected to You in the graph on the left; @Name sends it to one of them.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 30)
+        // The GeometryReader gives the viewport height, so short content can fill it from the top.
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if o.messages.isEmpty {
+                                Text("No discussion yet. Your message goes to the models connected to You in the graph on the left; @Name sends it to one of them.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 30)
+                            }
+                            let current = currentIDs
+                            let handoffs = handoffMemo.handoffs(o.messages, graph: o.graph)
+                            ForEach(o.messages) { m in
+                                MessageRow(message: m, dimmed: dimEarlier && !current.contains(m.id),
+                                           handoffs: handoffs[m.id] ?? .none)
+                                    // Rows whose inputs did not change are not redrawn.
+                                    .equatable()
+                                    .id(m.id)
+                            }
+                        }
+                        // The bottom sentinel is the column's 24 pt bottom padding, so scrolling to
+                        // it reaches the true bottom of the content.
+                        Color.clear
+                            .frame(height: 24)
+                            .id("bottom")
+                            .accessibilityHidden(true)
                     }
-                    let current = currentIDs
-                    ForEach(o.messages) { m in
-                        MessageRow(message: m, dimmed: dimEarlier && !current.contains(m.id))
-                            .id(m.id)
-                    }
-                    // Tall enough that one streamed update cannot push it off screen by itself.
-                    Color.clear
-                        .frame(height: 32)
-                        .id("bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false }
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: measure + 14)
-                .padding(.horizontal, 28)
-                .padding(.top, 18)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity)
-            }
-            .defaultScrollAnchor(.bottom)
-            .overlay(alignment: .bottom) {
-                ZStack {
-                    if !atBottom && !o.messages.isEmpty {
-                        LatestCapsule { jumpToLatest(proxy) }
-                            .padding(.bottom, 14)
-                            .transition(.opacity)
+                    .frame(maxWidth: measure + 14)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 18)
+                    .frame(maxWidth: .infinity)
+                    // Content shorter than the viewport (and the empty state) starts at the top;
+                    // longer content opens at the bottom (defaultScrollAnchor).
+                    .frame(minHeight: outer.size.height, alignment: .top)
+                    .background {
+                        // The content's position, read on every scroll step and handled here:
+                        // a preference set here never reached onPreferenceChange on macOS.
+                        // (The rows are a plain VStack, so onAppear/onDisappear on a sentinel
+                        // do not fire on scroll and cannot track the bottom.)
+                        GeometryReader { g in
+                            let geo = ReadingGeometry(
+                                top: g.frame(in: .named(Self.scrollSpace)).minY,
+                                height: g.size.height,
+                                viewport: g.bounds(of: .named(Self.scrollSpace))?.height ?? outer.size.height)
+                            Color.clear
+                                .onChange(of: geo, initial: true) { _, v in trackBottom(v) }
+                        }
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: atBottom)
-            }
-            .onChange(of: o.messages.count) { _, _ in
-                guard atBottom else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                .coordinateSpace(.named(Self.scrollSpace))
+                .defaultScrollAnchor(.bottom)
+                .overlay(alignment: .bottom) {
+                    ZStack {
+                        if !atBottom && !o.messages.isEmpty {
+                            LatestCapsule { jumpToLatest(proxy) }
+                                .padding(.bottom, 14)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: atBottom)
                 }
-            }
-            .onChange(of: o.messages.last?.text) { _, _ in
-                guard atBottom else { return }
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: ws.jumpRequest) { _, _ in jumpToLatest(proxy) }
-            .onChange(of: o.repo) { _, _ in
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: o.messages.count) { _, _ in
+                    guard atBottom else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: o.messages.last?.text) { _, _ in
+                    guard atBottom else { return }
+                    scrollToBottomNow(proxy)
+                }
+                .onChange(of: outer.size.height) { _, _ in
+                    // Keep the newest message in view when the window is resized.
+                    if atBottom { scrollToBottomNow(proxy) }
+                }
+                .onChange(of: ws.jumpRequest) { _, _ in jumpToLatest(proxy) }
+                .onChange(of: o.repo) { _, _ in
+                    atBottom = true
+                    scrollToBottomNow(proxy)
+                }
             }
         }
     }
 
+    /// Updates atBottom from the content's position. Reaching the bottom sets it; scrolling up
+    /// past followSlack clears it. Content growth alone (a streamed chunk, a new message),
+    /// scrolling down toward the bottom and window resizes leave it as it is, so a long streamed
+    /// update cannot stop the follow and neither an animated jump nor a resize flashes the capsule.
+    private func trackBottom(_ g: ReadingGeometry) {
+        let previous = scrollMemo.last
+        scrollMemo.last = g
+        if let p = previous, abs(g.viewport - p.viewport) >= 0.5 { scrollMemo.resized = Date() }
+        let gap = g.top + g.height - g.viewport
+        let now: Bool
+        if gap <= Self.followSlack {
+            now = true
+        } else if let p = previous, g.top > p.top + 0.5,
+                  // A resize reports one or two offsets that bounce before settling at the bottom.
+                  Date().timeIntervalSince(scrollMemo.resized) > 0.5 {
+            now = false
+        } else {
+            return
+        }
+        if now != atBottom { atBottom = now }
+    }
+
+    private func scrollToBottomNow(_ proxy: ScrollViewProxy) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+
     private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        atBottom = true
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
             proxy.scrollTo("bottom", anchor: .bottom)
         }
+    }
+}
+
+/// The reading column's content: its top edge in the scroll view's coordinates (0 when
+/// scrolled to the top, negative below that), its height, and the viewport height, all read
+/// in the same layout pass.
+private struct ReadingGeometry: Equatable {
+    var top: CGFloat = 0
+    var height: CGFloat = 0
+    var viewport: CGFloat = 0
+}
+
+/// The last geometry seen by trackBottom and the time of the last viewport change, kept
+/// outside SwiftUI's observation.
+private final class ScrollMemo {
+    var last: ReadingGeometry?
+    var resized = Date.distantPast
+}
+
+/// The models an agent message briefs and the briefers it replies to (as in the graph).
+struct Handoffs: Equatable {
+    var briefs: [Speaker] = []
+    var replies: [Speaker] = []
+    static let none = Handoffs()
+}
+
+/// Remembers the @Name targets parsed from each agent message, so a streamed chunk reparses
+/// only the message whose text changed. The brief-or-reply test against the graph is redone
+/// on every call; it is a few edge lookups.
+@MainActor
+private final class HandoffMemo {
+    private var parsed: [ChatMessage.ID: (text: String, targets: [Speaker])] = [:]
+
+    func handoffs(_ messages: [ChatMessage], graph g: InteractionGraph) -> [ChatMessage.ID: Handoffs] {
+        var next: [ChatMessage.ID: (text: String, targets: [Speaker])] = [:]
+        var out: [ChatMessage.ID: Handoffs] = [:]
+        for m in messages where m.speaker.isAgent {
+            // Unchanged text shares storage with the remembered copy, so this comparison is cheap.
+            let targets: [Speaker]
+            if let p = parsed[m.id], p.text == m.text {
+                targets = p.targets
+            } else {
+                targets = Self.targets(in: m)
+            }
+            next[m.id] = (m.text, targets)
+            guard !targets.isEmpty else { continue }
+            let replies = targets.filter { g.has($0, m.speaker) && !g.has(m.speaker, $0) }
+            out[m.id] = Handoffs(briefs: targets.filter { !replies.contains($0) }, replies: replies)
+        }
+        // Rebuilt on every call, so messages from a closed paper are dropped.
+        parsed = next
+        return out
+    }
+
+    private static func targets(in m: ChatMessage) -> [Speaker] {
+        var targets: [Speaker] = []
+        for (s, _) in Orchestrator.briefs(in: m.text) where s != m.speaker && !targets.contains(s) {
+            targets.append(s)
+        }
+        return targets
     }
 }
 
@@ -171,11 +296,14 @@ extension TranscriptColumn {
 // MARK: - Rows
 
 /// One message: an agent row (speaker rule, header, body), the human card, or a system line.
-struct MessageRow: View {
-    @EnvironmentObject var o: Orchestrator
+/// The row does not observe the orchestrator (only the Revert button does) and compares equal
+/// when its inputs are unchanged, so a streamed chunk redraws the streaming row only.
+struct MessageRow: View, Equatable {
     let message: ChatMessage
     /// Earlier messages are dimmed when "Dim Earlier Messages" is on.
     var dimmed = false
+    /// Briefs and replies named in the header; TranscriptColumn computes them (HandoffMemo).
+    var handoffs: Handoffs = .none
     @AppStorage("textSize") private var textSize = 14.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -184,11 +312,18 @@ struct MessageRow: View {
     /// Dimmed and not hovered: hovering restores full opacity for reading.
     private var faded: Bool { dimmed && !hovering }
     /// Body and rule drop to 0.70 and the header to 0.92, so every color stays at 4.5:1 or more.
-    private var bodyOpacity: Double { faded ? 0.70 : 1 }
+    /// An error body stays at 0.92: danger at 0.70 would be about 3.9:1 on paper.bg.
+    private var bodyOpacity: Double { faded ? (message.isError ? 0.92 : 0.70) : 1 }
     private var headerOpacity: Double { faded ? 0.92 : 1 }
     private var size: Double { min(max(textSize, 12), 18) }
     /// Opacity changes fade over 0.15 s (none under Reduce Motion); scoped to opacity only.
     private var fade: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.15) }
+
+    /// Compares the inputs only; hover, Source, text size and Reduce Motion update the row
+    /// through their own state.
+    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
+        a.message == b.message && a.dimmed == b.dimmed && a.handoffs == b.handoffs
+    }
 
     var body: some View {
         row
@@ -268,10 +403,7 @@ struct MessageRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let sha = message.commitSHA {
-                Button("Revert \(sha)") { o.revert(sha) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(o.running)
+                RevertButton(sha: sha)
             }
         }
         .padding(.leading, 14)
@@ -334,18 +466,23 @@ struct MessageRow: View {
         .lineLimit(1)
         .animation(fade) { $0.opacity(visible ? 1 : 0) }
         .allowsHitTesting(visible)
+        // Hidden buttons must not take keyboard focus (Full Keyboard Access).
+        .disabled(!visible)
         // The row's accessibility actions cover both.
         .accessibilityHidden(true)
     }
 
-    /// "11:32" today, "Dec 2, 11:32" otherwise (with the year when it is not this year).
+    /// The time today, month, day and time otherwise (with the year when it is not this year),
+    /// in the user's locale order and 12- or 24-hour setting: "11:32" or "11:32 AM",
+    /// "Dec 2 at 11:32 AM" in US English.
     private var timeLabel: String {
         let cal = Calendar.current
-        if cal.isDateInToday(message.date) { return RowTime.today.string(from: message.date) }
-        if cal.isDate(message.date, equalTo: Date(), toGranularity: .year) {
-            return RowTime.thisYear.string(from: message.date)
+        let d = message.date
+        if cal.isDateInToday(d) { return d.formatted(.dateTime.hour().minute()) }
+        if cal.isDate(d, equalTo: Date(), toGranularity: .year) {
+            return d.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         }
-        return RowTime.otherYear.string(from: message.date)
+        return d.formatted(.dateTime.year().month(.abbreviated).day().hour().minute())
     }
 
     // MARK: Body
@@ -381,19 +518,6 @@ struct MessageRow: View {
     }
 
     // MARK: Handoffs
-
-    /// Briefs this message sends and the briefers it replies to (as in the graph).
-    private var handoffs: (briefs: [Speaker], replies: [Speaker]) {
-        guard message.speaker.isAgent else { return ([], []) }
-        let g = o.graph
-        var targets: [Speaker] = []
-        for (s, _) in Orchestrator.briefs(in: message.text) where s != message.speaker && !targets.contains(s) {
-            targets.append(s)
-        }
-        let repliesTo = targets.filter { g.has($0, message.speaker) && !g.has(message.speaker, $0) }
-        let briefs = targets.filter { !repliesTo.contains($0) }
-        return (briefs, repliesTo)
-    }
 
     /// "to Gemini, Qwen" and "reply to Claude" in words, names in their ink.
     private var handoffText: (styled: AttributedString, plain: String)? {
@@ -432,22 +556,18 @@ struct MessageRow: View {
 
 // MARK: - Pieces
 
-private enum RowTime {
-    static let today: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-    static let thisYear: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "MMM d, HH:mm"
-        return f
-    }()
-    static let otherYear: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "MMM d, yyyy, HH:mm"
-        return f
-    }()
+/// "Revert <sha>" on a commit line, disabled while a run is going. It is the only part of a
+/// row that observes the orchestrator.
+private struct RevertButton: View {
+    @EnvironmentObject var o: Orchestrator
+    let sha: String
+
+    var body: some View {
+        Button("Revert \(sha)") { o.revert(sha) }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(o.running)
+    }
 }
 
 /// A 6 pt dot that pulses while a message streams (static under Reduce Motion).
