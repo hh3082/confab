@@ -23,6 +23,8 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { o.showGraphEditor = true } label: { Label("Graph", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .help("Who talks to whom: edit the interaction graph")
                 Button { o.chooseProject() } label: { Label("Open", systemImage: "folder") }
                     .help("Open another paper")
                 Button { Task { await o.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
@@ -33,6 +35,9 @@ struct ContentView: View {
                     .disabled(!o.isGitRepo || o.running)
             }
         }
+        .sheet(isPresented: $o.showGraphEditor) {
+            GraphEditorSheet(graph: o.graph).environmentObject(o)
+        }
         .navigationTitle(o.repo?.lastPathComponent ?? "Roundtable")
         .navigationSubtitle(o.branch.isEmpty ? "" : "on \(o.branch)")
     }
@@ -40,30 +45,15 @@ struct ContentView: View {
 
 struct Sidebar: View {
     @EnvironmentObject var o: Orchestrator
-    @AppStorage("enabled.claude") var claudeOn = true
-    @AppStorage("enabled.gemini") var geminiOn = true
-    @AppStorage("enabled.mistral") var mistralOn = true
-    @AppStorage("enabled.local") var localOn = false
-    @AppStorage("conversationMode") var convMode = "round"
-    @AppStorage("leadAgent") var leadRaw = "claude"
 
     var body: some View {
         List {
-            if convMode == "lead" {
-                Section("Lead") {
-                    Picker("Lead", selection: $leadRaw) {
-                        ForEach(Speaker.agents, id: \.self) { s in Text(s.agentName).tag(s.rawValue) }
-                    }
-                    .labelsHidden()
-                    Text("The lead briefs the others, who work in parallel and do not see each other.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Section("Participants") {
-                row(.claude, $claudeOn)
-                row(.gemini, $geminiOn)
-                row(.mistral, $mistralOn)
-                row(.local, $localOn)
+            Section {
+                ForEach(Speaker.agents, id: \.self) { s in row(s) }
+                Button("Edit interaction graph…") { o.showGraphEditor = true }
+                    .buttonStyle(.link)
+            } header: {
+                Text("Participants · \(o.graph.presetLabel)")
             }
             if o.repo != nil {
                 Section("Paper") {
@@ -90,17 +80,34 @@ struct Sidebar: View {
         .listStyle(.sidebar)
     }
 
+    /// What a model does in the current graph.
+    private func role(_ s: Speaker) -> String {
+        let g = o.graph
+        guard g.contains(s) else { return "not in the graph" }
+        guard g.reachable.contains(s) else { return "not connected to you" }
+        var parts: [String] = []
+        if g.youChildren.contains(s) {
+            parts.append(g.helpers(of: s).isEmpty ? "answers you" : "leads")
+        } else if let b = g.briefers(of: s).first {
+            parts.append("briefed by \(b.agentName)")
+        } else if let p = g.peers(of: s).first {
+            parts.append("talks with \(p.agentName)")
+        }
+        if g.editor == s { parts.append("may edit") }
+        return parts.joined(separator: " · ")
+    }
+
     @ViewBuilder
-    private func row(_ s: Speaker, _ on: Binding<Bool>) -> some View {
+    private func row(_ s: Speaker) -> some View {
+        let inGraph = o.graph.reachable.contains(s)
         HStack(alignment: .top) {
-            Circle().fill(s.color).frame(width: 9, height: 9).padding(.top, 5)
+            Circle().fill(s.color.opacity(inGraph ? 1 : 0.3)).frame(width: 9, height: 9).padding(.top, 5)
             VStack(alignment: .leading, spacing: 2) {
-                Text(s.agentName).fontWeight(.medium)
-                Text(o.status[s] ?? (on.wrappedValue ? (convMode == "lead" ? (s.rawValue == leadRaw ? "lead" : "worker") : "idle") : "off"))
+                Text(s.agentName).fontWeight(.medium).foregroundStyle(inGraph ? .primary : .secondary)
+                Text(o.status[s] ?? role(s))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Toggle("", isOn: on).toggleStyle(.switch).controlSize(.mini).labelsHidden()
         }
     }
 }
@@ -123,7 +130,7 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if o.messages.isEmpty {
-                            Text("No discussion yet. Ask a question below; @Claude, @Gemini or @Mistral address one model, and no mention addresses everyone.")
+                            Text("No discussion yet. Your message goes to the models connected to You in the interaction graph; @Name sends it to one of them.")
                                 .foregroundStyle(.secondary).padding(.top, 30)
                         }
                         let current = currentIDs
@@ -229,25 +236,23 @@ struct Composer: View {
     @State private var draft = ""
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
     @AppStorage("followUps") private var followUps = 3
-    @AppStorage("conversationMode") private var convMode = "round"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                ForEach(["@Claude", "@Gemini", "@Mistral", "@Qwen", "@all"], id: \.self) { tag in
+                ForEach(mentionTags, id: \.self) { tag in
                     Button(tag) { draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + tag + " " }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
                 Spacer()
-                Picker("", selection: $convMode) {
-                    Text("Round").tag("round")
-                    Text("Lead").tag("lead")
+                Button { o.showGraphEditor = true } label: {
+                    Label(o.graph.presetLabel, systemImage: "point.3.connected.trianglepath.dotted")
                 }
-                .pickerStyle(.segmented).frame(width: 120).labelsHidden()
-                .help("Round: everyone replies in turn and can @mention each other. Lead: one model briefs the others, who work in parallel without seeing each other.")
-                Stepper(convMode == "lead" ? "Rounds: \(max(1, followUps))" : "Follow-ups: \(followUps)", value: $followUps, in: 0...8)
+                .controlSize(.small)
+                .help("Who talks to whom. Click to edit the interaction graph.")
+                Stepper("Rounds: \(max(1, followUps))", value: $followUps, in: 1...8)
                     .controlSize(.small)
-                    .help(convMode == "lead" ? "How many rounds of briefs the lead may send" : "How many extra turns the models may trigger by @mentioning each other")
+                    .help("Per loop: how many rounds of briefs a model may send, and how many extra turns @mentions may start in a conversation")
                 Picker("", selection: $modeRaw) {
                     ForEach(TurnMode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
                 }
@@ -288,11 +293,17 @@ struct Composer: View {
                 .frame(width: 96)
             }
             if TurnMode(rawValue: modeRaw) == .edit {
-                Text("Edit mode: addressed models may edit .tex and .bib files. Each edit turn is compiled and committed under the model's name.")
+                Text(o.graph.editor.map { "Edit mode: \($0.agentName) may edit .tex and .bib files; the others read. Each edit turn is compiled and committed under the model's name." } ?? "Edit mode: no model may edit files. Choose one in the interaction graph (May edit files).")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
         .padding(12)
+    }
+
+    /// Quick @mentions for the models that get the human's messages.
+    private var mentionTags: [String] {
+        let kids = o.graph.youChildren
+        return kids.map { "@" + $0.agentName } + (kids.count > 1 ? ["@all"] : [])
     }
 }
 
@@ -398,7 +409,7 @@ struct SettingsView: View {
                             Keychain.set(localKey, account: "local-api-key"); savedLocalKey = true
                         }
                     }
-                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Turn Qwen on in the sidebar.")
+                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Add Qwen to the interaction graph to use it.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Context windows (tokens)") {

@@ -31,6 +31,11 @@ final class Orchestrator: ObservableObject {
     @Published var mainTex = ""
     @Published var texCandidates: [String] = []
     @Published var banner: String?
+    /// Who talks to whom (edited in the interaction graph sheet).
+    @Published var graph = InteractionGraph.load() {
+        didSet { if !Orchestrator.headless && graph != oldValue { graph.save() } }
+    }
+    @Published var showGraphEditor = false
 
     private var currentProcs: [StreamingProcess] = []
     private var currentLocals: [InProcessAgent] = []
@@ -125,62 +130,74 @@ final class Orchestrator: ObservableObject {
             .map { ns.substring(with: $0.range(at: 1)).lowercased() }
     }
 
-    private var enabledAgents: [Speaker] { Speaker.agents.filter { Prefs.enabled($0) } }
+    /// Models @mentioned in a text, in order, without repeats.
+    static func mentionedModels(_ text: String) -> [Speaker] {
+        var out: [Speaker] = []
+        for m in mentions(in: text) {
+            let s = Speaker.from(name: m)
+            if s.isAgent && !out.contains(s) { out.append(s) }
+        }
+        return out
+    }
 
     func send(_ raw: String, mode: TurnMode) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let repo, !running else { return }
-        _ = repo
+        guard !text.isEmpty, repo != nil, !running else { return }
         post(ChatMessage(speaker: .human, name: Prefs.humanName, date: Date(), text: text))
 
+        let kids = graph.youChildren
+        guard !kids.isEmpty else {
+            system("No model is connected to You. Open the interaction graph and draw an arrow from You to a model.", error: true)
+            return
+        }
+        var recipients = kids
         let ms = Orchestrator.mentions(in: text)
-        var recipients: [Speaker] = []
-        if ms.isEmpty || ms.contains("all") || ms.contains("everyone") {
-            recipients = enabledAgents
-        } else {
-            for m in ms {
-                let s = Speaker.from(name: m)
-                if enabledAgents.contains(s) && !recipients.contains(s) { recipients.append(s) }
+        if !ms.isEmpty && !ms.contains("all") && !ms.contains("everyone") {
+            let named = Orchestrator.mentionedModels(text)
+            let picked = kids.filter { named.contains($0) }
+            if !picked.isEmpty { recipients = picked }
+            let outside = named.filter { !kids.contains($0) }
+            if !outside.isEmpty {
+                system("\(joinNames(outside.map(\.agentName))) \(outside.count == 1 ? "is" : "are") not connected to You in the interaction graph, so the message went to \(joinNames(recipients.map(\.agentName))).")
             }
         }
-        if Prefs.conversationMode == "lead" {
-            Task { await runLead(mode: mode) }
-            return
-        }
-        if recipients.isEmpty {
-            system("No enabled participant was addressed.", error: true)
-            return
-        }
-        Task { await runQueue(recipients, mode: mode) }
+        startRun(mode) { await self.runGroup(recipients, from: .human, parallel: false) }
     }
 
-    /// Let the models continue among themselves without a new human message.
+    /// Let the models continue without a new message from the human: send the latest
+    /// unanswered briefs, else give a turn to the peers last @mentioned, else ask the
+    /// models connected to You again.
     func continueDiscussion() {
         guard !running, repo != nil else { return }
-        if Prefs.conversationMode == "lead" {
-            // Send the lead's latest briefs (to workers who have not answered since), in parallel.
-            let lead = Prefs.leadAgent
-            if let i = messages.lastIndex(where: { $0.speaker == lead && !$0.isError && !$0.isStreaming }) {
-                let answered = Set(messages[(i + 1)...].filter { !$0.isError }.map { $0.speaker })
-                let pending = Orchestrator.briefs(in: messages[i].text)
-                    .filter { $0.0 != lead && !answered.contains($0.0) && enabledAgents.contains($0.0) }
-                Task { await runLead(mode: .discuss, startWith: pending.isEmpty ? nil : pending) }
-            } else {
-                Task { await runLead(mode: .discuss) }
-            }
+        let g = graph
+        let kids = g.youChildren
+        guard !kids.isEmpty else {
+            system("No model is connected to You. Open the interaction graph and draw an arrow from You to a model.", error: true)
             return
         }
-        // Whoever was mentioned in the last agent message, else everyone.
-        let lastAgent = messages.last(where: { $0.speaker.isAgent })
-        var next: [Speaker] = []
-        if let lastAgent {
-            for m in Orchestrator.mentions(in: lastAgent.text) {
-                let s = Speaker.from(name: m)
-                if s != lastAgent.speaker && enabledAgents.contains(s) && !next.contains(s) { next.append(s) }
+        startRun(.discuss) {
+            if let i = self.messages.lastIndex(where: { $0.speaker.isAgent && !$0.isError && !$0.isStreaming }) {
+                let x = self.messages[i].speaker
+                let text = self.messages[i].text
+                if g.reachable.contains(x) {
+                    let answered = Set(self.messages[(i + 1)...].filter { !$0.isError }.map(\.speaker))
+                    let pending = Orchestrator.briefs(in: text)
+                        .filter { g.helpers(of: x).contains($0.0) && !answered.contains($0.0) }
+                    if !pending.isEmpty {
+                        await self.runModel(x, from: g.origin(of: x), parallel: false, resume: pending)
+                        return
+                    }
+                    let named = Orchestrator.mentionedModels(text).filter { g.peers(of: x).contains($0) }
+                    if !named.isEmpty {
+                        await self.runDiscussion(named, from: g.origin(of: named[0]), parallel: false, mentionedBy: x)
+                        return
+                    }
+                }
             }
+            let last = self.messages.last(where: { $0.speaker.isAgent })?.speaker
+            let next = kids.count > 1 ? kids.filter { $0 != last } : kids
+            await self.runGroup(next, from: .human, parallel: false)
         }
-        if next.isEmpty { next = enabledAgents.filter { $0 != lastAgent?.speaker } }
-        Task { await runQueue(next, mode: .discuss) }
     }
 
     func stop() {
@@ -190,74 +207,166 @@ final class Orchestrator: ObservableObject {
         currentLocals.forEach { $0.cancel() }
     }
 
-    private func runQueue(_ initial: [Speaker], mode: TurnMode) async {
+    // MARK: Interaction graph scheduler
+
+    /// What one turn knows about its place in the graph.
+    struct TurnContext {
+        enum Phase { case first, combine }
+        var from: Speaker              // .human, or the model whose brief this answers
+        var mentionedBy: Speaker? = nil
+        var phase: Phase = .first
+        var helpers: [Speaker] = []    // models this one may brief now
+        var peers: [Speaker] = []      // models it shares the conversation with
+        var combining: [Speaker] = []  // helpers whose replies it is combining
+    }
+
+    static let maxTurnsPerRun = 60
+    private var runGraph = InteractionGraph(nodes: [], edges: [], editor: nil)
+    private var runMode: TurnMode = .discuss
+    private var turnsThisRun = 0
+    private var turnLimitHit = false
+    private var activeModels: Set<Speaker> = []
+    private var halted: Bool { stopRequested || turnLimitHit }
+
+    /// Freezes the graph for this run and runs `body`; the graph can be edited meanwhile.
+    private func startRun(_ mode: TurnMode, _ body: @escaping @MainActor () async -> Void) {
         running = true
         stopRequested = false
-        queue = initial
-        var followUpBudget = Prefs.followUps
-        var firstWave = Set(initial)
-        while !queue.isEmpty && !stopRequested {
-            let agent = queue.removeFirst()
-            // Follow-up turns (triggered by another model's @mention) are always Discuss.
-            let turnMode: TurnMode = firstWave.contains(agent) ? mode : .discuss
-            firstWave.remove(agent)
-            let reply = await takeTurn(agent, mode: turnMode)
-            guard let reply, !stopRequested else { continue }
-            for m in Orchestrator.mentions(in: reply) {
-                let s = Speaker.from(name: m)
-                guard s.isAgent, s != agent, enabledAgents.contains(s), !queue.contains(s) else { continue }
-                guard followUpBudget > 0 else { break }
-                followUpBudget -= 1
-                queue.append(s)
+        runGraph = graph
+        runMode = mode
+        turnsThisRun = 0
+        turnLimitHit = false
+        activeModels = []
+        simMentioned = []
+        if mode == .edit {
+            if let e = runGraph.editor, runGraph.reachable.contains(e) {} else {
+                system("No model connected to You may edit files, so this message runs as Discuss. In the interaction graph, select a block and tick May edit files.")
+                runMode = .discuss
             }
         }
-        if stopRequested { system("Stopped by \(Prefs.humanName).") }
-        queue.removeAll()
-        running = false
-        for a in Speaker.agents { status[a] = nil }
-    }
-
-    private func buildPrompt(for agent: Speaker, mode: TurnMode, repo: URL) -> String {
-        let others = Speaker.agents.filter { $0 != agent && Prefs.enabled($0) }.map { $0.agentName }
-        let human = Prefs.humanName
-        let transcript = DiscussionFile(repo: repo).transcript(limit: transcriptBudget(agent))
-        let modeRules: String
-        switch mode {
-        case .discuss:
-            modeRules = "MODE: DISCUSS. Do not create, modify or delete any file. You may read any file in the project."
-        case .edit:
-            modeRules = """
-            MODE: EDIT. You may make targeted edits to .tex and .bib files to carry out what the group has agreed or what \(human) asked. \
-            Change only what is needed; never rewrite a whole file or prose nobody asked to change. Do not touch DISCUSSION.md, .git, or build files, and do not run LaTeX yourself (the app compiles after your turn). \
-            In your reply, list each change you made (file, location, what changed).
-            """
+        Task { @MainActor in
+            if let repo = self.repo { await Workspace.preparePDFs(repo) }
+            await body()
+            if self.stopRequested { self.system("Stopped by \(Prefs.humanName).") }
+            self.queue.removeAll()
+            self.running = false
+            for a in Speaker.agents { self.status[a] = nil }
         }
-        var main = ""
-        if !mainTex.isEmpty { main = "The main file is \(mainTex). " }
-        return """
-        You are \(agent.agentName), one of the AI co-authors in a group chat with \(human) (the human lead author)\(others.isEmpty ? "" : " and " + others.joined(separator: ", ")). \
-        You are working on the LaTeX paper in the current directory, a git clone of an Overleaf project. \(main)\(paperNote(agent))
-
-        How the chat works:
-        - Write one chat message to the group as your reply. Be specific and concise; point to file and line or section numbers when you refer to the paper.
-        - Address someone with @\(human), @Claude, @Gemini, @Mistral or @Qwen. @mention a co-author only when you want them to answer or check something; that gives them a turn.
-        - Do not repeat points already made in the thread. Build on them, or disagree and say why.
-        - The app records your reply in DISCUSSION.md; do not edit that file.
-
-        Ground rules from \(human):
-        \(Prefs.groundRules)
-
-        \(modeRules)
-
-        ===== CONVERSATION SO FAR (DISCUSSION.md) =====
-        \(transcript)
-        ===== END OF CONVERSATION =====
-
-        It is your turn, \(agent.agentName). Reply to the latest messages, especially anything addressed to you.
-        """
     }
 
-    // MARK: Lead mode
+    private func enqueue(_ s: [Speaker]) { for a in s where !queue.contains(a) { queue.append(a) } }
+    private func dequeue(_ s: Speaker) { queue.removeAll { $0 == s } }
+
+    /// Models handed the same task by `from`. Models joined by two-way arrows take turns and
+    /// see each other; separate groups work at the same time.
+    private func runGroup(_ members: [Speaker], from: Speaker, parallel: Bool) async {
+        let gs = runGraph.groups(members)
+        if gs.count == 1 {
+            await runDiscussion(gs[0], from: from, parallel: parallel)
+            return
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for g in gs {
+                group.addTask { @MainActor in await self.runDiscussion(g, from: from, parallel: true) }
+            }
+        }
+    }
+
+    /// Members take turns in order. A member's @mention of a peer (two-way arrow) gives that
+    /// peer a turn next, up to the rounds limit.
+    private func runDiscussion(_ members: [Speaker], from: Speaker, parallel: Bool,
+                               mentionedBy first: Speaker? = nil) async {
+        var pending: [(Speaker, Speaker?)] = members.map { ($0, first) }
+        var budget = Prefs.followUps
+        var warned = false
+        enqueue(members)
+        while !pending.isEmpty && !halted {
+            let (x, by) = pending.removeFirst()
+            dequeue(x)
+            guard let said = await runModel(x, from: from, parallel: parallel, mentionedBy: by), !halted else { continue }
+            for p in Orchestrator.mentionedModels(said)
+            where p != x && runGraph.mutual(x, p) && !pending.contains(where: { $0.0 == p }) && !activeModels.contains(p) {
+                guard budget > 0 else {
+                    if !warned {
+                        system("Follow-up limit (\(Prefs.followUps)) reached; \(p.agentName) was not given another turn. Press Continue or raise Rounds.")
+                        warned = true
+                    }
+                    break
+                }
+                budget -= 1
+                pending.append((p, x))
+                enqueue([p])
+            }
+        }
+        for (p, _) in pending { dequeue(p) }
+    }
+
+    /// One model's turn. If it briefs models it points to one way, they work (in parallel
+    /// when they do not share a conversation) and it then combines their replies, for up
+    /// to the rounds limit. Returns everything it wrote, or nil if it failed.
+    @discardableResult
+    private func runModel(_ x: Speaker, from: Speaker, parallel: Bool, mentionedBy: Speaker? = nil,
+                          resume: [(Speaker, String)]? = nil) async -> String? {
+        guard !activeModels.contains(x), !halted, let repo else { return nil }
+        activeModels.insert(x)
+        defer { activeModels.remove(x) }
+        let g = runGraph
+        let mode: TurnMode = (runMode == .edit && g.editor == x) ? .edit : .discuss
+        let helpers = g.helpers(of: x)
+        let rounds = max(1, Prefs.followUps)
+        var said = ""
+        var phase = TurnContext.Phase.first
+        var combining: [Speaker] = []
+        var briefRounds = 0
+        var resume = resume
+        while !halted {
+            var briefsNow: [(Speaker, String)] = []
+            if let r = resume {
+                briefsNow = r      // Continue: x already wrote these briefs
+                resume = nil
+            } else {
+                guard turnsThisRun < Orchestrator.maxTurnsPerRun else {
+                    system("This message reached the limit of \(Orchestrator.maxTurnsPerRun) turns; stopping here.")
+                    turnLimitHit = true
+                    break
+                }
+                turnsThisRun += 1
+                let ctx = TurnContext(from: from, mentionedBy: phase == .first ? mentionedBy : nil, phase: phase,
+                                      helpers: helpers.filter { !activeModels.contains($0) },
+                                      peers: g.peers(of: x), combining: combining)
+                guard let reply = await takeTurn(x, mode: mode, prompt: turnPrompt(x, ctx, mode: mode, repo: repo),
+                                                 trackGit: !parallel || mode == .edit, sim: ctx) else { break }
+                said += reply + "\n\n"
+                if ctx.helpers.isEmpty { break }
+                // After helpers reply, only explicit "@Name:" sections count as new briefs.
+                briefsNow = Orchestrator.briefs(in: reply, strict: phase == .combine)
+            }
+            var assigned: [Speaker] = []
+            for (w, _) in briefsNow where w != x && w != from && !assigned.contains(w) {
+                if helpers.contains(w) {
+                    if activeModels.contains(w) {
+                        system("\(w.agentName) is waiting on its own briefs, so \(x.agentName)'s brief to it was not sent.")
+                    } else {
+                        assigned.append(w)
+                    }
+                } else if !g.peers(of: x).contains(w) {
+                    system("\(x.agentName) briefed \(w.agentName), but the interaction graph has no arrow from \(x.agentName) to \(w.agentName); that brief was not sent.")
+                }
+            }
+            if assigned.isEmpty { break }
+            if briefRounds >= rounds {
+                system("Round limit (\(rounds)) reached; \(x.agentName)'s new briefs were not sent. Press Continue or raise Rounds.")
+                break
+            }
+            briefRounds += 1
+            await runGroup(assigned, from: x, parallel: parallel || assigned.count > 1)
+            combining = assigned
+            phase = .combine
+        }
+        return said.isEmpty ? nil : said
+    }
+
+    // MARK: Prompts
 
     private func transcriptBudget(_ agent: Speaker) -> Int {
         // Gemini via Antigravity also carries the paper (up to 40% of its budget).
@@ -269,7 +378,7 @@ final class Orchestrator: ObservableObject {
     static let briefRegex = try! NSRegularExpression(
         pattern: #"^[ \t>*_-]*@(Claude|Gemini|Mistral|Qwen)\b[*_]*[ \t]*:?"#, options: [.anchorsMatchLines, .caseInsensitive])
 
-    /// Sections of a lead message that start with "@Name:" on their own line, keyed by worker.
+    /// Sections of a message that start with "@Name:" on their own line, keyed by model.
     static func briefs(in text: String, strict: Bool = false) -> [(Speaker, String)] {
         let ns = text as NSString
         let ms = (strict ? strictBriefRegex : briefRegex).matches(in: text, range: NSRange(location: 0, length: ns.length))
@@ -282,64 +391,6 @@ final class Orchestrator: ObservableObject {
             if who.isAgent && !body.isEmpty { out.append((who, body)) }
         }
         return out
-    }
-
-    private func runLead(mode: TurnMode, startWith: [(Speaker, String)]? = nil) async {
-        let lead = Prefs.leadAgent
-        guard enabledAgents.contains(lead) else {
-            system("Lead mode: the lead, \(lead.agentName), is switched off.", error: true)
-            return
-        }
-        let workers = enabledAgents.filter { $0 != lead }
-        running = true
-        if let repo { await Workspace.preparePDFs(repo) }
-        stopRequested = false
-        var rounds = 0
-        let maxRounds = max(1, Prefs.followUps)
-        var afterWorkers = false
-        var resume = startWith
-        while !stopRequested {
-            guard let repo else { break }
-            let briefsNow: [(Speaker, String)]
-            if let r = resume {
-                briefsNow = r      // Continue: the lead already wrote these briefs
-                resume = nil
-            } else {
-                let reply = await takeTurn(lead, mode: mode,
-                                           prompt: buildLeadPrompt(lead: lead, workers: workers, mode: mode,
-                                                                   afterWorkers: afterWorkers, repo: repo))
-                guard let reply, !stopRequested else { break }
-                // After the workers reply, only explicit "@Name:" sections count as new briefs.
-                briefsNow = Orchestrator.briefs(in: reply, strict: afterWorkers)
-            }
-            var assigned: [(Speaker, String)] = []
-            for (w, b) in briefsNow where w != lead {
-                if workers.contains(w) { if !assigned.contains(where: { $0.0 == w }) { assigned.append((w, b)) } }
-                else { system("\(lead.agentName) briefed \(w.agentName), who is switched off; that brief was not sent.") }
-            }
-            if assigned.isEmpty { break }
-            if rounds >= maxRounds {
-                system("Follow-up limit (\(maxRounds)) reached; \(lead.agentName)'s new briefs were not sent. Press Continue or raise Follow-ups.")
-                break
-            }
-            rounds += 1
-            queue = assigned.map { $0.0 }
-            // Workers run at the same time, read-only, each seeing only its own briefs.
-            await withTaskGroup(of: Void.self) { group in
-                for (w, _) in assigned {
-                    let prompt = buildWorkerPrompt(worker: w, lead: lead, repo: repo)
-                    group.addTask { @MainActor in
-                        _ = await self.takeTurn(w, mode: .discuss, prompt: prompt, trackGit: false)
-                        self.queue.removeAll { $0 == w }
-                    }
-                }
-            }
-            afterWorkers = true
-        }
-        if stopRequested { system("Stopped by \(Prefs.humanName).") }
-        queue.removeAll()
-        running = false
-        for a in Speaker.agents { status[a] = nil }
     }
 
     private func modeRules(_ mode: TurnMode) -> String {
@@ -373,94 +424,146 @@ final class Orchestrator: ObservableObject {
         """
     }
 
-    private func buildLeadPrompt(lead: Speaker, workers: [Speaker], mode: TurnMode, afterWorkers: Bool, repo: URL) -> String {
+    /// One prompt for every turn; the graph decides what the model is told and what it sees.
+    private func turnPrompt(_ x: Speaker, _ c: TurnContext, mode: TurnMode, repo: URL) -> String {
         let human = Prefs.humanName
-        let names = workers.map { $0.agentName }
-        let transcript = DiscussionFile(repo: repo).transcript(limit: transcriptBudget(lead))
         let main = mainTex.isEmpty ? "" : "The main file is \(mainTex). "
-        let task: String
-        if workers.isEmpty {
-            task = "No workers are available. Answer \(human) directly."
-        } else if afterWorkers {
-            task = """
-            The workers have replied to your briefs (their replies are the latest messages above). Write your reply to \(human): \
-            say where the workers agree, where they disagree and who is right, and what you recommend. Check a worker's claim yourself before relying on it. \
-            If something still needs checking, you may write new briefs in the same format instead; otherwise write no briefs.
-            """
+        var setup: [String] = []
+        if c.from == .human {
+            setup.append("- \(human)'s latest message is for you. Address \(human) as @\(human).")
         } else {
-            task = """
-            Decide whether to delegate. To assign work, start a section on its own line with "@Name:" (for example "@\(names.first ?? "Gemini"):") \
-            followed by a self-contained brief: what to check or produce, which file and lines, and what to report back. \
-            Workers run at the same time and can only read. They do not see each other's replies, the other briefs, or your other text, so each brief must stand on its own. \
-            If the request needs no help, answer \(human) directly and write no briefs. If you delegate, do not edit files in this turn; you get another turn after the workers reply.
-            """
+            let b = c.from.agentName
+            setup.append("- \(b) briefed you; the briefs addressed to you are in the conversation below. Answer \(b)'s latest brief thoroughly and precisely, pointing to file and line numbers, and start your reply with \"@\(b)\". Say plainly what you checked and what you could not verify.")
         }
+        if let m = c.mentionedBy {
+            setup.append("- \(m.agentName) @mentioned you. Reply to what \(m.agentName) asked of you.")
+        }
+        if !c.peers.isEmpty {
+            let p = c.peers.map(\.agentName)
+            let who = p.count == 1 ? p[0] : "one of them (for example @\(p[0]))"
+            setup.append("- You share this conversation with \(joinNames(p)): you see each other's messages. @mention \(p.count == 1 ? "@" : "")\(who) only when you want them to answer or check something; that gives them a turn after yours.")
+        }
+        if !c.helpers.isEmpty {
+            let h = c.helpers.map(\.agentName)
+            let editing = runMode == .edit ? runGraph.editor.flatMap { c.helpers.contains($0) ? $0 : nil } : nil
+            var s = "- You can delegate to \(joinNames(h)). To assign work, start a section on its own line with \"@Name:\" (for example \"@\(h[0]):\") followed by a self-contained brief: what to check or produce, which file and lines, and what to report back. "
+            s += h.count > 1 ? "Briefed models work at the same time" : "\(h[0]) works on its brief"
+            s += editing.map { ", and only \($0.agentName) may edit files. " } ?? " and can only read. "
+            s += "They see \(human)'s messages and your brief to them, not your other text, so each brief must stand on its own. You get another turn after they reply."
+            if mode == .edit { s += " If you delegate, do not edit files in this turn." }
+            setup.append(s)
+        }
+        setup.append("- Be specific and concise; point to file and line or section numbers when you refer to the paper. Do not repeat points already made; build on them, or disagree and say why.")
+        setup.append("- The app records your reply in DISCUSSION.md; do not edit that file.")
+
+        let task: String
+        if c.phase == .combine {
+            let to = c.from == .human ? human : c.from.agentName
+            task = """
+            \(joinNames(c.combining.map(\.agentName))) replied to your briefs (their replies are the latest messages above). Write your reply to \(to): \
+            say where they agree, where they disagree and who is right, and what you recommend. Check a claim yourself before relying on it. \
+            If something still needs checking, you may write new briefs in the same "@Name:" format instead; otherwise write no briefs.
+            """
+        } else if !c.helpers.isEmpty {
+            task = "It is your turn, \(x.agentName). Decide whether to delegate. If the request needs no help, answer directly and write no briefs."
+        } else if c.from.isAgent && c.mentionedBy == nil {
+            task = "It is your turn, \(x.agentName). Answer \(c.from.agentName)'s latest brief."
+        } else {
+            task = "It is your turn, \(x.agentName). Reply to the latest messages, especially anything addressed to you."
+        }
+
         return """
-        You are \(lead.agentName), the LEAD co-author, working with \(human) (the human lead author) on the LaTeX paper in the current directory, a git clone of an Overleaf project. \
-        \(main)\(paperNote(lead))
-        \(workers.isEmpty ? "" : "You coordinate these workers: \(names.joined(separator: ", ")). ")
+        You are \(x.agentName), one of the AI co-authors working with \(human) (the human lead author) on the LaTeX paper in the current directory, a git clone of an Overleaf project. \
+        \(main)\(paperNote(x))
+
+        How the group works:
+        \(setup.joined(separator: "\n"))
 
         Ground rules from \(human):
         \(Prefs.groundRules)
 
         \(modeRules(mode))
 
-        ===== CONVERSATION SO FAR (DISCUSSION.md) =====
-        \(transcript)
+        ===== WHAT YOU CAN SEE OF THE CONVERSATION (DISCUSSION.md) =====
+        \(visibleTranscript(for: x, limit: transcriptBudget(x)))
         ===== END OF CONVERSATION =====
 
         \(task)
         """
     }
 
-    /// What a worker may see: the human's messages, the lead's briefs to this worker, and its own replies.
-    private func workerTranscript(worker: Speaker, lead: Speaker, limit: Int) -> String {
+    /// What x may see: the human's and the app's messages, its own, everything from models it
+    /// has an arrow to, and only the briefs from models that brief it one way.
+    private func visibleTranscript(for x: Speaker, limit: Int) -> String {
+        let g = runGraph
         var parts: [String] = []
         for m in messages where !m.isStreaming && !m.isError {
-            if m.speaker == .human {
+            let tag = m.mode == .edit ? " · edit" : ""
+            switch m.speaker {
+            case .human, .system:
                 parts.append("### \(m.name) · \(m.date.stamp)\n\n\(m.text)")
-            } else if m.speaker == lead {
-                let mine = Orchestrator.briefs(in: m.text).filter { $0.0 == worker }.map { "@\(worker.agentName): \($0.1)" }
-                if !mine.isEmpty { parts.append("### \(lead.agentName) (brief to you) · \(m.date.stamp)\n\n" + mine.joined(separator: "\n\n")) }
-            } else if m.speaker == worker {
-                parts.append("### \(m.name) (you) · \(m.date.stamp)\n\n\(m.text)")
+            case x:
+                parts.append("### \(m.name) (you) · \(m.date.stamp)\(tag)\n\n\(m.text)")
+            case let y where g.has(x, y):
+                parts.append("### \(m.name) · \(m.date.stamp)\(tag)\n\n\(m.text)")
+            case let y where g.has(y, x):
+                let mine = Orchestrator.briefs(in: m.text).filter { $0.0 == x }.map { "@\(x.agentName): \($0.1)" }
+                if !mine.isEmpty {
+                    parts.append("### \(m.name) (brief to you) · \(m.date.stamp)\n\n" + mine.joined(separator: "\n\n"))
+                }
+            default:
+                break
             }
         }
         var text = parts.joined(separator: "\n\n")
         if text.count > limit {
-            text = "[Earlier messages omitted for length.]\n" + String(text.suffix(limit))
+            let tail = String(text.suffix(limit))
+            let cut = tail.range(of: "\n### ").map { String(tail[$0.lowerBound...]) } ?? tail
+            text = "[Earlier messages omitted for length; the full thread is in DISCUSSION.md.]\n" + cut
         }
-        return text
+        return text.isEmpty ? "(Nothing yet.)" : text
     }
 
-    private func buildWorkerPrompt(worker: Speaker, lead: Speaker, repo: URL) -> String {
-        let human = Prefs.humanName
-        let main = mainTex.isEmpty ? "" : "The main file is \(mainTex). "
-        return """
-        You are \(worker.agentName), a WORKER helping \(lead.agentName) (the lead co-author) and \(human) (the human lead author) on the LaTeX paper in the current directory, a git clone of an Overleaf project. \
-        \(main)\(paperNote(worker))
+    // MARK: Simulation (headless --simulate: scripted replies, no models are called)
 
-        You see \(human)'s messages, \(lead.agentName)'s briefs to you, and your own earlier replies. You do not see other workers. \
-        Answer the latest brief from \(lead.agentName) thoroughly and precisely, pointing to file and line numbers. Start your reply with "@\(lead.agentName)". \
-        Say plainly what you checked and what you could not verify.
+    static var simulate = false
+    private var simMentioned: Set<String> = []
+    private var simCount = 0
 
-        Ground rules from \(human):
-        \(Prefs.groundRules)
-
-        \(modeRules(.discuss))
-
-        ===== WHAT YOU CAN SEE OF THE CONVERSATION =====
-        \(workerTranscript(worker: worker, lead: lead, limit: transcriptBudget(worker)))
-        ===== END =====
-        """
+    private func simulatedReply(_ x: Speaker, _ c: TurnContext) -> String {
+        var s: String
+        if c.phase == .first && !c.helpers.isEmpty {
+            s = "\(x.agentName) delegates.\n\n" + c.helpers.map { "@\($0.agentName): check one item for \(x.agentName)." }.joined(separator: "\n\n")
+        } else if c.phase == .combine {
+            s = "\(x.agentName) combines the replies of \(joinNames(c.combining.map(\.agentName)))."
+        } else if c.from.isAgent {
+            s = "@\(c.from.agentName) \(x.agentName) checked it."
+        } else {
+            s = "\(x.agentName) answers."
+        }
+        if c.phase == .combine || c.helpers.isEmpty,
+           let p = c.peers.first(where: { !simMentioned.contains("\(x.rawValue)>\($0.rawValue)") }) {
+            simMentioned.insert("\(x.rawValue)>\(p.rawValue)")
+            s += " @\(p.agentName) please check."
+        }
+        return s
     }
 
     /// Runs one agent turn. Returns the reply text, or nil on error/stop.
-    private func takeTurn(_ agent: Speaker, mode: TurnMode, prompt customPrompt: String? = nil,
-                          trackGit: Bool = true) async -> String? {
+    private func takeTurn(_ agent: Speaker, mode: TurnMode, prompt: String,
+                          trackGit: Bool = true, sim: TurnContext? = nil) async -> String? {
         guard let repo else { return nil }
+        if Orchestrator.simulate, let sim {
+            simCount += 1
+            if let dir = ProcessInfo.processInfo.environment["ROUNDTABLE_SIM_DIR"] {
+                try? prompt.write(toFile: "\(dir)/\(String(format: "%02d", simCount))-\(agent.agentName).txt",
+                                  atomically: true, encoding: .utf8)
+            }
+            let reply = simulatedReply(agent, sim)
+            post(ChatMessage(speaker: agent, name: agent.agentName, date: Date(), mode: mode, text: reply))
+            return reply
+        }
         await Workspace.preparePDFs(repo)
-        let prompt = customPrompt ?? buildPrompt(for: agent, mode: mode, repo: repo)
         let debug = ProcessInfo.processInfo.environment["ROUNDTABLE_DEBUG"] != nil
         let t0 = Date()
         if debug { FileHandle.standardError.write("[debug] \(agent.agentName) start \(t0.timeIntervalSince1970)\n".data(using: .utf8)!) }

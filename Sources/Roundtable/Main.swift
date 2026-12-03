@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 /// Entry point. `Roundtable --headless <repo> <discuss|edit> "<message>"` runs one exchange
 /// without the window and prints the chat (used for testing).
@@ -23,9 +24,35 @@ enum Main {
             let repo = URL(fileURLWithPath: args[i + 1])
             let mode = TurnMode(rawValue: args[i + 2]) ?? .discuss
             let message = args[i + 3]
+            // Optional: --graph <round|lead|lead:gemini|review|file.json>, --simulate (scripted replies, no models called).
+            let simulate = args.contains("--simulate")
+            let graphArg = args.firstIndex(of: "--graph").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
             Task { @MainActor in
                 Orchestrator.headless = true
+                Orchestrator.simulate = simulate
                 let o = Orchestrator(autoOpen: false)
+                if let graphArg {
+                    let models = simulate || o.graph.models.count < 2 ? Speaker.agents : o.graph.models
+                    guard let g = InteractionGraph.parse(graphArg, models: models) else {
+                        print("Unknown --graph \(graphArg)"); exit(2)
+                    }
+                    o.graph = g
+                }
+                if let r = args.firstIndex(of: "--render"), r + 1 < args.count {
+                    // Draw the graph editor sheet to a PNG (layout check; controls may render as placeholders).
+                    let renderer = ImageRenderer(content: GraphEditorSheet(graph: o.graph).environmentObject(o))
+                    renderer.scale = 2
+                    if let img = renderer.nsImage, let tiff = img.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: args[r + 1]))
+                        print("Wrote \(args[r + 1])")
+                    } else { print("Render failed") }
+                    exit(0)
+                }
+                if args.contains("--plan") {
+                    print(o.graph.plan(rounds: Prefs.followUps).map { "- " + $0 }.joined(separator: "\n"))
+                    exit(0)
+                }
                 await o.open(repo)
                 if message == "--continue" { o.continueDiscussion() } else { o.send(message, mode: mode) }
                 try? await Task.sleep(nanoseconds: 500_000_000)
