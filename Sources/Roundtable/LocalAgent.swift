@@ -109,6 +109,30 @@ final class LocalAgent: StreamParser {
         }
     }
 
+    /// GET {base}/models. Returns model ids, or an error message.
+    nonisolated static func listModels() async -> (ids: [String], error: String?) {
+        let base = Prefs.localURL
+        guard !base.isEmpty, let url = URL(string: base.hasSuffix("/") ? base + "models" : base + "/models") else {
+            return ([], "No server URL set.")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        if let key = Keychain.get(account: "local-api-key"), !key.isEmpty {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return ([], "HTTP \(code): \(String(decoding: data, as: UTF8.self).prefix(200))")
+            }
+            if let e = o["error"] as? [String: Any] { return ([], e["message"] as? String ?? "HTTP \(code)") }
+            let ids = (o["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+            return (ids, ids.isEmpty ? "The server listed no models." : nil)
+        } catch {
+            return ([], error.localizedDescription)
+        }
+    }
+
     static func stripThinking(_ s: String) -> String {
         var t = s
         while let open = t.range(of: "<think>") {

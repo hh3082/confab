@@ -266,6 +266,8 @@ struct SettingsView: View {
     @AppStorage("local.transcriptLimit") var localLimit = 24_000
     @State private var localKey = Keychain.get(account: "local-api-key") ?? ""
     @State private var savedLocalKey = false
+    @State private var fetchedModels: [String] = []
+    @State private var fetchError: String?
     @State private var mistralKey = Keychain.get(account: "mistral-api-key") ?? ""
     @State private var savedKey = false
 
@@ -294,7 +296,21 @@ struct SettingsView: View {
                 }
                 Section("Qwen (local model, OpenAI-compatible server)") {
                     TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
-                    TextField("Model", text: $localModel, prompt: Text("qwen3.8-27b"))
+                    HStack {
+                        TextField("Model", text: $localModel, prompt: Text("qwen3.8-27b"))
+                        Menu(fetchedModels.isEmpty ? "Fetch models" : "Choose") {
+                            ForEach(fetchedModels, id: \.self) { m in Button(m) { localModel = m } }
+                        } primaryAction: {
+                            Task {
+                                let r = await LocalAgent.listModels()
+                                fetchedModels = r.ids
+                                fetchError = r.error
+                                if r.ids.count == 1 { localModel = r.ids[0] }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                    if let fetchError { Text(fetchError).font(.caption).foregroundStyle(.orange) }
                     Stepper("Transcript sent to Qwen: \(localLimit / 1000)k characters",
                             value: $localLimit, in: 8_000...200_000, step: 4_000)
                     HStack {

@@ -7,6 +7,14 @@ import SwiftUI
 enum Main {
     static func main() {
         let args = CommandLine.arguments
+        if args.contains("--list-models") {
+            Task {
+                let r = await LocalAgent.listModels()
+                print(r.error.map { "ERROR: " + $0 } ?? r.ids.joined(separator: "\n"))
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         if let i = args.firstIndex(of: "--headless"), args.count >= i + 4 {
             let repo = URL(fileURLWithPath: args[i + 1])
             let mode = TurnMode(rawValue: args[i + 2]) ?? .discuss
