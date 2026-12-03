@@ -27,6 +27,8 @@ struct SettingsView: View {
     @AppStorage("context.local") var ctxLocal = 256_000
     @AppStorage("local.url") var localURL = ""
     @AppStorage("local.model") var localModel = ""
+    @AppStorage("messageFont") var messageFont = "serif"
+    @AppStorage("dimEarlier") var dimEarlier = true
     @State private var localKey = ""
     @State private var savedLocalKey = false
     @State private var fetchedModels: [String] = []
@@ -95,7 +97,7 @@ struct SettingsView: View {
                         }
                         .fixedSize()
                     }
-                    if let fetchError { Text(fetchError).font(.caption).foregroundStyle(.orange) }
+                    if let fetchError { Text(fetchError).font(.caption).foregroundStyle(Theme.danger) }
                     Toggle("Ask for thinking (enable_thinking)", isOn: $localThinking)
                     HStack {
                         SecureField("API key (only if the server needs one)", text: $localKey)
@@ -127,6 +129,19 @@ struct SettingsView: View {
             }
             .padding()
             .tabItem { Label("Ground rules", systemImage: "list.bullet.rectangle") }
+
+            Form {
+                // "serif" = New York (default), "sans" = SF Pro; read by MessageBody.
+                Picker("Message text", selection: $messageFont) {
+                    Text("New York").tag("serif")
+                    Text("SF Pro").tag("sans")
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                Toggle("Dim earlier messages", isOn: $dimEarlier)
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("Reading", systemImage: "textformat") }
         }
         .frame(width: 600, height: 680)
         // Read stored keys only when Settings opens: reading them at launch can block on a
