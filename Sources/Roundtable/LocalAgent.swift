@@ -1,0 +1,206 @@
+import Foundation
+
+/// A participant served from an OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp
+/// server, mlx_lm.server, vLLM). It has no CLI agent, so the app supplies the tools:
+/// list_files, read_file, grep, and (Edit mode only) edit_file / create_file.
+@MainActor
+final class LocalAgent: StreamParser {
+    private(set) var liveText = ""
+    private(set) var finalText: String?
+    private(set) var activity: String?
+    private(set) var error: String?
+    private(set) var wasCancelled = false
+    private var task: URLSessionDataTask?
+
+    func consume(_ line: String) {}
+
+    func cancel() {
+        wasCancelled = true
+        task?.cancel()
+    }
+
+    static let editableExtensions: Set<String> = ["tex", "bib", "sty", "cls", "bst"]
+    static let maxRounds = 30
+
+    func run(prompt: String, mode: TurnMode, repo: URL, onUpdate: @escaping () -> Void) async {
+        let base = Prefs.localURL
+        guard !base.isEmpty, let url = URL(string: base.hasSuffix("/") ? base + "chat/completions" : base + "/chat/completions") else {
+            error = "No endpoint set. Open Roundtable Settings and enter the Qwen server URL (for example http://mac-studio.local:11434/v1)."
+            return
+        }
+        let model = Prefs.localModel
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": "You can inspect the paper with the tools provided. Paths are relative to the repository root. Use the tools before making claims about the paper's content. When you are done, reply with your chat message as plain text (no tool call)."],
+            ["role": "user", "content": prompt],
+        ]
+        let tools = LocalAgent.toolSpecs(edit: mode == .edit)
+
+        for round in 0..<LocalAgent.maxRounds {
+            if wasCancelled { return }
+            var body: [String: Any] = ["model": model, "messages": messages, "temperature": 0.3, "stream": false]
+            // On the last round withhold tools so the model must answer.
+            if round < LocalAgent.maxRounds - 1 { body["tools"] = tools }
+            guard let resp = await post(url, body) else { return }
+            guard let choice = (resp["choices"] as? [[String: Any]])?.first,
+                  let msg = choice["message"] as? [String: Any] else {
+                error = "Unexpected response from \(base): \(String(describing: resp).prefix(300))"
+                return
+            }
+            let content = LocalAgent.stripThinking(msg["content"] as? String ?? "")
+            let calls = msg["tool_calls"] as? [[String: Any]] ?? []
+            if calls.isEmpty {
+                finalText = content
+                liveText = content
+                activity = nil
+                onUpdate()
+                return
+            }
+            if !content.isEmpty { liveText = content; onUpdate() }
+            var assistant: [String: Any] = ["role": "assistant", "content": msg["content"] as? String ?? "", "tool_calls": calls]
+            if assistant["content"] as? String == "" { assistant["content"] = NSNull() }
+            messages.append(assistant)
+            for call in calls {
+                let id = call["id"] as? String ?? UUID().uuidString
+                let fn = call["function"] as? [String: Any] ?? [:]
+                let name = fn["name"] as? String ?? ""
+                var args: [String: Any] = [:]
+                if let s = fn["arguments"] as? String, let d = s.data(using: .utf8),
+                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { args = o }
+                else if let o = fn["arguments"] as? [String: Any] { args = o }
+                activity = "\(name) \((args["path"] as? String) ?? (args["pattern"] as? String) ?? "")"
+                onUpdate()
+                let result = await LocalAgent.execute(name, args, repo: repo, edit: mode == .edit)
+                messages.append(["role": "tool", "tool_call_id": id, "content": result])
+            }
+        }
+        error = "Qwen used \(LocalAgent.maxRounds) tool rounds without replying."
+    }
+
+    private func post(_ url: URL, _ body: [String: Any]) async -> [String: Any]? {
+        var req = URLRequest(url: url, timeoutInterval: 900)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = Keychain.get(account: "local-api-key"), !key.isEmpty {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        return await withCheckedContinuation { cont in
+            let t = URLSession.shared.dataTask(with: req) { data, response, err in
+                Task { @MainActor in
+                    if let err {
+                        if !self.wasCancelled { self.error = "Could not reach \(url.host ?? "server"): \(err.localizedDescription)" }
+                        cont.resume(returning: nil); return
+                    }
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard let data, let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        self.error = "HTTP \(code): \(String(decoding: data ?? Data(), as: UTF8.self).prefix(300))"
+                        cont.resume(returning: nil); return
+                    }
+                    if code >= 400 || o["error"] != nil {
+                        let e = (o["error"] as? [String: Any])?["message"] as? String ?? (o["error"] as? String) ?? "HTTP \(code)"
+                        self.error = e
+                        cont.resume(returning: nil); return
+                    }
+                    cont.resume(returning: o)
+                }
+            }
+            self.task = t
+            t.resume()
+        }
+    }
+
+    static func stripThinking(_ s: String) -> String {
+        var t = s
+        while let open = t.range(of: "<think>") {
+            if let close = t.range(of: "</think>", range: open.upperBound..<t.endIndex) {
+                t.removeSubrange(open.lowerBound..<close.upperBound)
+            } else { t.removeSubrange(open.lowerBound..<t.endIndex) }
+        }
+        if let close = t.range(of: "</think>") { t.removeSubrange(t.startIndex..<close.upperBound) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: Tools
+
+    static func toolSpecs(edit: Bool) -> [[String: Any]] {
+        func fn(_ name: String, _ desc: String, _ props: [String: Any], _ req: [String]) -> [String: Any] {
+            ["type": "function", "function": ["name": name, "description": desc,
+                                              "parameters": ["type": "object", "properties": props, "required": req]]]
+        }
+        let str: [String: Any] = ["type": "string"]
+        let int: [String: Any] = ["type": "integer"]
+        var specs = [
+            fn("list_files", "List files in the repository (or a subdirectory).", ["path": str], []),
+            fn("read_file", "Read a text file with line numbers. Optional 1-based start_line/end_line (max 400 lines per call).",
+               ["path": str, "start_line": int, "end_line": int], ["path"]),
+            fn("grep", "Search files for a regular expression; returns file:line:text matches.",
+               ["pattern": str, "path": str], ["pattern"]),
+        ]
+        if edit {
+            specs.append(fn("edit_file", "Replace one exact, unique occurrence of old_string with new_string in a .tex/.bib file.",
+                            ["path": str, "old_string": str, "new_string": str], ["path", "old_string", "new_string"]))
+            specs.append(fn("create_file", "Create a new .tex/.bib file. Fails if the file exists.",
+                            ["path": str, "content": str], ["path", "content"]))
+        }
+        return specs
+    }
+
+    /// Resolve a model-supplied path, refusing anything outside the repository.
+    static func resolve(_ p: String, in repo: URL) -> URL? {
+        let root = repo.standardizedFileURL.resolvingSymlinksInPath().path
+        let u = (p.hasPrefix("/") ? URL(fileURLWithPath: p) : repo.appendingPathComponent(p))
+            .standardizedFileURL.resolvingSymlinksInPath()
+        guard u.path == root || u.path.hasPrefix(root + "/") else { return nil }
+        if u.pathComponents.contains(".git") { return nil }
+        return u
+    }
+
+    static func execute(_ name: String, _ a: [String: Any], repo: URL, edit: Bool) async -> String {
+        let path = a["path"] as? String ?? ""
+        switch name {
+        case "list_files":
+            guard let dir = resolve(path.isEmpty ? "." : path, in: repo) else { return "Error: path outside the repository." }
+            let r = await runCommand("git", ["ls-files", "--cached", "--others", "--exclude-standard", "--", dir.path], cwd: repo)
+            let lines = r.stdout.split(separator: "\n")
+            return lines.isEmpty ? "(no files)" : lines.prefix(500).joined(separator: "\n")
+        case "read_file":
+            guard let u = resolve(path, in: repo) else { return "Error: path outside the repository." }
+            guard let s = try? String(contentsOf: u, encoding: .utf8) else { return "Error: cannot read \(path)." }
+            let lines = s.components(separatedBy: "\n")
+            let start = max(1, a["start_line"] as? Int ?? 1)
+            let end = min(lines.count, a["end_line"] as? Int ?? (start + 399), start + 399)
+            guard start <= lines.count else { return "(file has \(lines.count) lines)" }
+            var out = (start...end).map { "\($0)\t\(lines[$0 - 1])" }.joined(separator: "\n")
+            if end < lines.count { out += "\n[… \(lines.count - end) more lines; call again with start_line=\(end + 1)]" }
+            return out
+        case "grep":
+            let pattern = a["pattern"] as? String ?? ""
+            guard let dir = resolve(path.isEmpty ? "." : path, in: repo) else { return "Error: path outside the repository." }
+            let r = await runCommand("git", ["grep", "-n", "-I", "-E", "--untracked", "-e", pattern, "--", dir.path], cwd: repo)
+            let lines = r.stdout.split(separator: "\n")
+            return lines.isEmpty ? "(no matches)" : lines.prefix(120).joined(separator: "\n")
+        case "edit_file", "create_file":
+            guard edit else { return "Error: editing is not allowed in Discuss mode." }
+            guard let u = resolve(path, in: repo) else { return "Error: path outside the repository." }
+            guard editableExtensions.contains(u.pathExtension.lowercased()) else { return "Error: only .tex/.bib/.sty/.cls/.bst files may be edited." }
+            if u.lastPathComponent == DiscussionFile.fileName { return "Error: DISCUSSION.md is managed by the app." }
+            if name == "create_file" {
+                if FileManager.default.fileExists(atPath: u.path) { return "Error: \(path) already exists; use edit_file." }
+                try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do { try (a["content"] as? String ?? "").write(to: u, atomically: true, encoding: .utf8) }
+                catch { return "Error: \(error.localizedDescription)" }
+                return "Created \(path)."
+            }
+            guard let s = try? String(contentsOf: u, encoding: .utf8) else { return "Error: cannot read \(path)." }
+            let old = a["old_string"] as? String ?? "", new = a["new_string"] as? String ?? ""
+            guard !old.isEmpty else { return "Error: old_string is empty." }
+            let count = s.components(separatedBy: old).count - 1
+            guard count == 1 else { return "Error: old_string occurs \(count) times in \(path); it must occur exactly once. Include more context." }
+            do { try s.replacingOccurrences(of: old, with: new).write(to: u, atomically: true, encoding: .utf8) }
+            catch { return "Error: \(error.localizedDescription)" }
+            return "Edited \(path)."
+        default:
+            return "Error: unknown tool \(name)."
+        }
+    }
+}

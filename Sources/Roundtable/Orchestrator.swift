@@ -17,6 +17,7 @@ final class Orchestrator: ObservableObject {
     @Published var banner: String?
 
     private var current: StreamingProcess?
+    private var currentLocal: LocalAgent?
     private var stopRequested = false
 
     init(autoOpen: Bool = true) {
@@ -100,7 +101,7 @@ final class Orchestrator: ObservableObject {
     // MARK: Turns
 
     static let mentionRegex = try! NSRegularExpression(
-        pattern: #"@(claude|gemini|mistral|all|everyone)\b"#, options: [.caseInsensitive])
+        pattern: #"@(claude|gemini|mistral|qwen|all|everyone)\b"#, options: [.caseInsensitive])
 
     static func mentions(in text: String) -> [String] {
         let ns = text as NSString
@@ -153,6 +154,7 @@ final class Orchestrator: ObservableObject {
         stopRequested = true
         queue.removeAll()
         current?.cancel()
+        currentLocal?.cancel()
     }
 
     private func runQueue(_ initial: [Speaker], mode: TurnMode) async {
@@ -185,7 +187,7 @@ final class Orchestrator: ObservableObject {
     private func buildPrompt(for agent: Speaker, mode: TurnMode, repo: URL) -> String {
         let others = Speaker.agents.filter { $0 != agent && Prefs.enabled($0) }.map { $0.agentName }
         let human = Prefs.humanName
-        let transcript = DiscussionFile(repo: repo).transcript(limit: Prefs.transcriptLimit)
+        let transcript = DiscussionFile(repo: repo).transcript(limit: agent == .local ? min(Prefs.localTranscriptLimit, Prefs.transcriptLimit) : Prefs.transcriptLimit)
         let modeRules: String
         switch mode {
         case .discuss:
@@ -205,7 +207,7 @@ final class Orchestrator: ObservableObject {
 
         How the chat works:
         - Write one chat message to the group as your reply. Be specific and concise; point to file and line or section numbers when you refer to the paper.
-        - Address someone with @\(human), @Claude, @Gemini or @Mistral. @mention a co-author only when you want them to answer or check something; that gives them a turn.
+        - Address someone with @\(human), @Claude, @Gemini, @Mistral or @Qwen. @mention a co-author only when you want them to answer or check something; that gives them a turn.
         - Do not repeat points already made in the thread. Build on them, or disagree and say why.
         - The app records your reply in DISCUSSION.md; do not edit that file.
 
@@ -225,13 +227,16 @@ final class Orchestrator: ObservableObject {
     /// Runs one agent turn. Returns the reply text, or nil on error/stop.
     private func takeTurn(_ agent: Speaker, mode: TurnMode) async -> String? {
         guard let repo else { return nil }
-        let cmd = AgentFactory.command(for: agent, mode: mode,
-                                       prompt: buildPrompt(for: agent, mode: mode, repo: repo), repo: repo)
-        defer { for f in cmd.tempFiles { try? FileManager.default.removeItem(at: f) } }
-
-        guard let exe = Shell.which(cmd.executable) else {
-            system("\(agent.agentName) is unavailable: `\(cmd.executable)` is not installed. \(installHint(agent))", error: true)
-            return nil
+        let prompt = buildPrompt(for: agent, mode: mode, repo: repo)
+        var cmd: AgentCommand?
+        var exe: URL?
+        if agent != .local {
+            let c = AgentFactory.command(for: agent, mode: mode, prompt: prompt, repo: repo)
+            guard let e = Shell.which(c.executable) else {
+                system("\(agent.agentName) is unavailable: `\(c.executable)` is not installed. \(installHint(agent))", error: true)
+                return nil
+            }
+            cmd = c; exe = e
         }
 
         let before = isGitRepo ? await snapshot() : [:]
@@ -242,23 +247,41 @@ final class Orchestrator: ObservableObject {
         let idx = messages.count - 1
         status[agent] = mode == .edit ? "editing…" : "thinking…"
 
-        let parser = AgentFactory.parser(for: agent)
-        let proc = StreamingProcess()
-        current = proc
-        let result = await proc.run(executable: exe, arguments: cmd.arguments, cwd: repo,
+        let parser: StreamParser
+        var result = ProcessResult(status: 0, stdout: "", stderr: "")
+        var cancelled = false
+        if let cmd, let exe {
+            parser = AgentFactory.parser(for: agent)
+            let proc = StreamingProcess()
+            current = proc
+            result = await proc.run(executable: exe, arguments: cmd.arguments, cwd: repo,
                                     env: cmd.env, timeout: 20 * 60) { [weak self] line in
-            guard let self, idx < self.messages.count else { return }
-            parser.consume(line)
-            self.messages[idx].text = parser.liveText
-            self.messages[idx].activity = parser.activity
-            if let a = parser.activity { self.status[agent] = a }
+                guard let self, idx < self.messages.count else { return }
+                parser.consume(line)
+                self.messages[idx].text = parser.liveText
+                self.messages[idx].activity = parser.activity
+                if let a = parser.activity { self.status[agent] = a }
+            }
+            current = nil
+            cancelled = proc.wasCancelled
+        } else {
+            let local = LocalAgent()
+            parser = local
+            currentLocal = local
+            await local.run(prompt: prompt, mode: mode, repo: repo) { [weak self] in
+                guard let self, idx < self.messages.count else { return }
+                self.messages[idx].text = local.liveText
+                self.messages[idx].activity = local.activity
+                if let a = local.activity { self.status[agent] = a }
+            }
+            currentLocal = nil
+            cancelled = local.wasCancelled
         }
-        current = nil
         status[agent] = nil
 
         var reply = (parser.finalText ?? parser.liveText).trimmingCharacters(in: .whitespacesAndNewlines)
         var failed = false
-        if proc.wasCancelled && stopRequested {
+        if cancelled && stopRequested {
             reply = reply.isEmpty ? "(stopped)" : reply + "\n\n(stopped)"
             failed = true
         } else if let err = parser.error {
@@ -289,7 +312,7 @@ final class Orchestrator: ObservableObject {
 
     private func looksLikeAuth(_ s: String) -> Bool {
         let l = s.lowercased()
-        return ["authenticat", "api key", "login", "log in", "oauth", "unauthorized", "401", "credential", "sign in"]
+        return ["authenticat", "api key", "login", "log in", "oauth", "unauthorized", "401", "credential", "sign in", "auth method"]
             .contains { l.contains($0) }
     }
 
@@ -298,6 +321,7 @@ final class Orchestrator: ObservableObject {
         case .gemini: return "Install it with `npm install -g @google/gemini-cli`, then run `gemini` once to sign in."
         case .claude: return "Install Claude Code from claude.com/claude-code."
         case .mistral: return "Install Mistral Vibe (`uv tool install mistral-vibe`)."
+        case .local: return ""
         default: return ""
         }
     }

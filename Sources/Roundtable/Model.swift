@@ -2,15 +2,16 @@ import Foundation
 import SwiftUI
 
 enum Speaker: String, CaseIterable, Codable, Hashable {
-    case human, claude, gemini, mistral, system
+    case human, claude, gemini, mistral, local, system
 
-    static let agents: [Speaker] = [.claude, .gemini, .mistral]
+    static let agents: [Speaker] = [.claude, .gemini, .mistral, .local]
 
     var agentName: String {
         switch self {
         case .claude: return "Claude"
         case .gemini: return "Gemini"
         case .mistral: return "Mistral"
+        case .local: return "Qwen"
         case .system: return "System"
         case .human: return Prefs.humanName
         }
@@ -21,6 +22,7 @@ enum Speaker: String, CaseIterable, Codable, Hashable {
         case .claude: return Color(red: 0.80, green: 0.47, blue: 0.33)
         case .gemini: return Color(red: 0.26, green: 0.52, blue: 0.96)
         case .mistral: return Color(red: 0.98, green: 0.55, blue: 0.10)
+        case .local: return Color(red: 0.55, green: 0.35, blue: 0.85)
         case .system: return .secondary
         case .human: return Color(red: 0.25, green: 0.60, blue: 0.40)
         }
@@ -34,6 +36,7 @@ enum Speaker: String, CaseIterable, Codable, Hashable {
         case "claude": return .claude
         case "gemini": return .gemini
         case "mistral": return .mistral
+        case "qwen": return .local
         case "system": return .system
         default: return .human
         }
@@ -68,7 +71,7 @@ enum Prefs {
     }
 
     static func enabled(_ s: Speaker) -> Bool {
-        d.object(forKey: "enabled.\(s.rawValue)") as? Bool ?? true
+        d.object(forKey: "enabled.\(s.rawValue)") == nil ? (s != .local) : d.bool(forKey: "enabled.\(s.rawValue)")
     }
 
     static func model(_ s: Speaker) -> String {
@@ -81,7 +84,7 @@ enum Prefs {
     }
 
     static var followUps: Int {
-        d.object(forKey: "followUps") as? Int ?? 3
+        d.object(forKey: "followUps") == nil ? 3 : d.integer(forKey: "followUps")
     }
 
     static var groundRules: String {
@@ -99,6 +102,15 @@ enum Prefs {
     static var transcriptLimit: Int {
         d.object(forKey: "transcriptLimit") as? Int ?? 80_000
     }
+
+    /// OpenAI-compatible base URL for the local model, e.g. http://mac-studio.local:11434/v1
+    static var localURL: String { (d.string(forKey: "local.url") ?? "").trimmingCharacters(in: .whitespaces) }
+    static var localModel: String {
+        let m = (d.string(forKey: "local.model") ?? "").trimmingCharacters(in: .whitespaces)
+        return m.isEmpty ? "qwen3.8-27b" : m
+    }
+    /// Local models often run with a small context window; send them a shorter transcript.
+    static var localTranscriptLimit: Int { d.object(forKey: "local.transcriptLimit") as? Int ?? 24_000 }
 
     static var lastProject: String? {
         get { d.string(forKey: "lastProject") }

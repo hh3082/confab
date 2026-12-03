@@ -43,6 +43,7 @@ struct Sidebar: View {
     @AppStorage("enabled.claude") var claudeOn = true
     @AppStorage("enabled.gemini") var geminiOn = true
     @AppStorage("enabled.mistral") var mistralOn = true
+    @AppStorage("enabled.local") var localOn = false
 
     var body: some View {
         List {
@@ -50,6 +51,7 @@ struct Sidebar: View {
                 row(.claude, $claudeOn)
                 row(.gemini, $geminiOn)
                 row(.mistral, $mistralOn)
+                row(.local, $localOn)
             }
             if o.repo != nil {
                 Section("Paper") {
@@ -194,7 +196,7 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                ForEach(["@Claude", "@Gemini", "@Mistral", "@all"], id: \.self) { tag in
+                ForEach(["@Claude", "@Gemini", "@Mistral", "@Qwen", "@all"], id: \.self) { tag in
                     Button(tag) { draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + tag + " " }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
@@ -259,6 +261,11 @@ struct SettingsView: View {
     @AppStorage("extraArgs.mistral") var mistralArgs = ""
     @AppStorage("groundRules") var groundRules = ""
     @AppStorage("transcriptLimit") var transcriptLimit = 80_000
+    @AppStorage("local.url") var localURL = ""
+    @AppStorage("local.model") var localModel = ""
+    @AppStorage("local.transcriptLimit") var localLimit = 24_000
+    @State private var localKey = Keychain.get(account: "local-api-key") ?? ""
+    @State private var savedLocalKey = false
     @State private var mistralKey = Keychain.get(account: "mistral-api-key") ?? ""
     @State private var savedKey = false
 
@@ -285,6 +292,20 @@ struct SettingsView: View {
                     }
                     TextField("Extra arguments", text: $mistralArgs)
                 }
+                Section("Qwen (local model, OpenAI-compatible server)") {
+                    TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
+                    TextField("Model", text: $localModel, prompt: Text("qwen3.8-27b"))
+                    Stepper("Transcript sent to Qwen: \(localLimit / 1000)k characters",
+                            value: $localLimit, in: 8_000...200_000, step: 4_000)
+                    HStack {
+                        SecureField("API key (only if the server needs one)", text: $localKey)
+                        Button(savedLocalKey ? "Saved" : "Save to Keychain") {
+                            Keychain.set(localKey, account: "local-api-key"); savedLocalKey = true
+                        }
+                    }
+                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Turn Qwen on in the sidebar.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Stepper("Transcript sent per turn: \(transcriptLimit / 1000)k characters",
                         value: $transcriptLimit, in: 20_000...400_000, step: 20_000)
             }
@@ -301,6 +322,6 @@ struct SettingsView: View {
             .padding()
             .tabItem { Label("Ground rules", systemImage: "list.bullet.rectangle") }
         }
-        .frame(width: 560, height: 520)
+        .frame(width: 600, height: 680)
     }
 }

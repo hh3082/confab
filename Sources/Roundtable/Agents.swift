@@ -10,6 +10,7 @@ struct AgentCommand {
 }
 
 /// Accumulates a provider's streamed output into display text, activity and errors.
+@MainActor
 protocol StreamParser: AnyObject {
     var liveText: String { get }
     var finalText: String? { get }
@@ -42,10 +43,9 @@ enum AgentFactory {
                                 env: Shell.environment(removing: ["ANTHROPIC_API_KEY", "CLAUDECODE"]))
 
         case .gemini:
-            var args = ["-p", prompt, "--output-format", "stream-json"]
-            // In non-interactive mode, tools that need confirmation are unavailable
-            // under the default approval mode; auto_edit allows file edits only.
-            args += ["--approval-mode", mode == .discuss ? "default" : "auto_edit"]
+            var args = ["-p", prompt, "--output-format", "stream-json", "--skip-trust"]
+            // plan = read-only; auto_edit = file edits auto-approved, shell still needs approval.
+            args += ["--approval-mode", mode == .discuss ? "plan" : "auto_edit"]
             if !model.isEmpty { args += ["-m", model] }
             return AgentCommand(executable: "gemini", arguments: args + extra, env: Shell.environment())
 
@@ -65,11 +65,11 @@ enum AgentFactory {
                                 env: Shell.environment(adding: env))
 
         default:
-            fatalError("not an agent")
+            fatalError("no CLI for \(agent)")
         }
     }
 
-    static func parser(for agent: Speaker) -> StreamParser {
+    @MainActor static func parser(for agent: Speaker) -> StreamParser {
         switch agent {
         case .claude: return ClaudeParser()
         case .gemini: return GeminiParser()
