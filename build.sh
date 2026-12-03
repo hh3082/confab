@@ -25,7 +25,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 </dict></plist>
 PLIST
-codesign --force --deep --sign - "$APP"
+# Sign with a Developer ID (hardened runtime, secure timestamp) when one is in the keychain;
+# otherwise ad hoc. Override with SIGN_ID="..." ./build.sh
+SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$SIGN_ID" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+  echo "Signed with $SIGN_ID"
+else
+  codesign --force --deep --sign - "$APP"
+  echo "Signed ad hoc (no Developer ID found)"
+fi
 mkdir -p ~/Applications
 # A running copy keeps the old code; quit it and reopen after installing.
 WAS_RUNNING=0
