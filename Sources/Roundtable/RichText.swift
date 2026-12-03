@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// Chat text: block structure (paragraphs, lists, headings, display math, code), inline
-/// markdown for prose, and LaTeX kept verbatim. Protected spans (math, code, commands, "~")
-/// are swapped for placeholder characters before markdown parsing, so a `*`, `_` or `~` in
-/// them can never become emphasis or strikethrough, then put back as styled runs.
+/// Chat text: block structure (paragraphs, lists, headings, quotes, rules, display math, code),
+/// inline markdown for prose, and LaTeX kept verbatim. Protected spans (math, code, commands,
+/// "~") are swapped for placeholder characters before markdown parsing, so a `*`, `_` or `~`
+/// in them can never become emphasis or strikethrough, then put back as styled runs.
 /// Math is never transformed: no Unicode conversion, no reflow.
 enum RichText {
     // MARK: Inline protection (spec 7c, step 2)
@@ -16,6 +16,7 @@ enum RichText {
     static let protectPattern =
         #"`[^`\n]+`|\$\$(?:[^$]|\$(?!\$))+?\$\$|\\\((?:[^\\]|\\(?!\)))+?\\\)|\\\[(?:[^\\]|\\(?!\]))+?\\\]|(?<![\\$])\$(?=[^\s$])(?:\\.|[^$\\\n]|\n(?![ \t]*\n))+?(?<![\s\\])\$(?![$\d])|\\[A-Za-z]+\*?|\\[^A-Za-z\s]|~"#
     static let protectRegex = try! NSRegularExpression(pattern: protectPattern)
+    private static let blankLine = try! NSRegularExpression(pattern: #"\n[ \t]*\n"#)
 
     enum Kind: Equatable { case math, code, command, tilde }
 
@@ -29,12 +30,21 @@ enum RichText {
     static func kind(of tok: String) -> Kind {
         if tok.first == "`" { return .code }
         if tok == "~" { return .tilde }
-        if tok.first == "$" || tok.hasPrefix("\\(") || tok.hasPrefix("\\[") { return .math }
+        if tok.first == "$" { return .math }
+        // A lone "\(" or "\[" (no closer, matched as backslash-punctuation) is not math.
+        if (tok.hasPrefix("\\(") || tok.hasPrefix("\\[")) && tok.count >= 4 { return .math }
         return .command
     }
 
-    /// Protected spans of `s` in order. A $$ match that contains a blank line is skipped, and
-    /// scanning resumes one character later, so text inside it is still protected piecewise.
+    private static func hasBlankLine(_ s: String) -> Bool {
+        s.contains("\n") && blankLine.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil
+    }
+
+    /// Protected spans of `s` in order. Math with a blank line inside is not math (LaTeX allows
+    /// none): a $$ match that holds one is skipped and scanning resumes one character later,
+    /// and a \( or \[ match that holds one keeps only its opener, as backslash-punctuation.
+    /// The block split never hands a blank line to the inline renderer outside a quote, so
+    /// this matters for the whole-text scans (the split and `selfCheck`).
     static func tokens(in s: String) -> [(range: NSRange, src: String)] {
         let ns = s as NSString
         var out: [(range: NSRange, src: String)] = []
@@ -43,8 +53,14 @@ enum RichText {
               let m = protectRegex.firstMatch(in: s, options: [.withTransparentBounds],
                                               range: NSRange(location: loc, length: ns.length - loc)) {
             let tok = ns.substring(with: m.range)
-            if tok.hasPrefix("$$") && tok.range(of: #"\n[ \t]*\n"#, options: .regularExpression) != nil {
-                loc = m.range.location + 1
+            if kind(of: tok) == .math && hasBlankLine(tok) {
+                if tok.hasPrefix("$$") {
+                    loc = m.range.location + 1
+                } else {
+                    let opener = NSRange(location: m.range.location, length: 2)
+                    out.append((opener, ns.substring(with: opener)))
+                    loc = m.range.location + 2
+                }
                 continue
             }
             out.append((m.range, tok))
@@ -53,14 +69,49 @@ enum RichText {
         return out
     }
 
+    /// `tokens(in:)` plus each lone backslash at the end of a line, which markdown would read
+    /// as a hard line break and drop. (The spec pattern leaves backslash-whitespace alone.)
+    static func protectedSpans(in s: String) -> [(range: NSRange, src: String)] {
+        let toks = tokens(in: s)
+        let ns = s as NSString
+        var breaks: [(range: NSRange, src: String)] = []
+        var from = 0
+        while from < ns.length {
+            let r = ns.range(of: "\\\n", options: .literal, range: NSRange(location: from, length: ns.length - from))
+            if r.location == NSNotFound { break }
+            if !toks.contains(where: { NSLocationInRange(r.location, $0.range) }) {
+                breaks.append((NSRange(location: r.location, length: 1), "\\"))
+            }
+            from = r.location + 1
+        }
+        if breaks.isEmpty { return toks }
+        return (toks + breaks).sorted { $0.range.location < $1.range.location }
+    }
+
     /// Ranges of the math spans in `s` ($...$, $$...$$, \(...\), \[...\]).
     static func mathRanges(in s: String) -> [Range<String.Index>] {
         tokens(in: s).filter { kind(of: $0.src) == .math }.compactMap { Range($0.range, in: s) }
     }
 
-    /// Placeholder for protected span i: a private-use scalar that markdown leaves alone.
-    private static func placeholder(_ i: Int) -> Character { Character(UnicodeScalar(0xF0000 + i)!) }
-    private static func isPlaceholderRange(_ u: Unicode.Scalar) -> Bool { u.value >= 0xF0000 }
+    /// Placeholder for protected span i: a private-use scalar (planes 15 and 16) that markdown
+    /// leaves alone. Only the scalars [base, base + count) are in use for a given string, so
+    /// other private-use characters in a message (SF Symbols sit at U+100000 and up) are safe.
+    ///
+    /// Known limit: a placeholder is not punctuation to CommonMark, whereas `$` and `\` are, so
+    /// emphasis that closes right before math loses its flanking. "**Proof.**$x$" keeps its
+    /// asterisks, whereas unprotected markdown would bold "Proof.". The pattern is rare, and the
+    /// text stays verbatim either way, so it is accepted.
+    private static let placeholderBase: UInt32 = 0xF0000
+    /// The most spans one string can mask (planes 15 and 16 hold 0x20000 scalars).
+    static let maxTokens = Int(0x10FFFF - placeholderBase) + 1
+    private static func placeholder(_ i: Int) -> Character {
+        Character(Unicode.Scalar(placeholderBase + UInt32(i)) ?? "\u{FFFD}")
+    }
+    /// The token index that `u` stands for, if it is one of the `count` placeholders in use.
+    private static func placeholderIndex(_ u: Unicode.Scalar, count: Int) -> Int? {
+        let i = Int(u.value) - Int(placeholderBase)
+        return i >= 0 && i < count ? i : nil
+    }
 
     // MARK: Inline rendering (steps 3 and 4)
 
@@ -91,13 +142,17 @@ enum RichText {
     /// Protect, parse inline markdown, restore. `markdown: false` exercises the fallback path
     /// (raw text with math styling only), which is also used when parsing throws.
     static func inline(_ s: String, style: MathStyle, markdown: Bool = true) -> Inline {
-        // Text that already holds our placeholder scalars cannot be masked safely.
-        if s.unicodeScalars.contains(where: isPlaceholderRange) { return Inline(attr: AttributedString(s), tokens: []) }
+        let spans = protectedSpans(in: s)
+        // Too many spans to mask, or text that already holds a placeholder scalar in use: draw it raw.
+        guard spans.count <= maxTokens,
+              !s.unicodeScalars.contains(where: { placeholderIndex($0, count: spans.count) != nil }) else {
+            return Inline(attr: AttributedString(s), tokens: [])
+        }
         let ns = s as NSString
         var masked = ""
         var toks: [Token] = []
         var cur = 0
-        for t in tokens(in: s) {
+        for t in spans {
             masked += ns.substring(with: NSRange(location: cur, length: t.range.location - cur))
             masked.append(placeholder(toks.count))
             toks.append(Token(src: t.src, kind: kind(of: t.src)))
@@ -111,36 +166,80 @@ enum RichText {
             var t = toks
             let (out, found) = restore(parsed, &t, style)
             if found == toks.count { return Inline(attr: out, tokens: t) }
-            // Markdown swallowed a placeholder (say, into a link target): fall through.
+            // Markdown swallowed a placeholder somewhere other than a link target: fall through.
         }
         var t = toks
         let (out, found) = restore(AttributedString(masked), &t, style)
         return found == toks.count ? Inline(attr: out, tokens: t) : Inline(attr: AttributedString(s), tokens: [])
     }
 
-    /// Rebuild `a` with every placeholder replaced by its styled span. Returns the number of
-    /// placeholders found, so a caller can detect one lost in parsing.
+    /// Rebuild `a` with every placeholder replaced by its styled span, in the text and in link
+    /// targets. Returns the number of distinct placeholders found, so a caller can detect one
+    /// lost in parsing.
     private static func restore(_ a: AttributedString, _ toks: inout [Token], _ st: MathStyle) -> (AttributedString, Int) {
         var out = AttributedString()
-        var found = 0
+        var seen = Set<Int>()
         for run in a.runs {
-            let attrs = run.attributes
+            var attrs = run.attributes
+            if let url = run.link, let fixed = restoreURL(url, toks, &seen) { attrs.link = fixed }
             let strong = run.inlinePresentationIntent?.contains(.stronglyEmphasized) ?? false
             var buf = String.UnicodeScalarView()
             for u in String(a[run.range].characters).unicodeScalars {
-                let i = Int(u.value) - 0xF0000
-                if i >= 0 && i < toks.count {
+                if let i = placeholderIndex(u, count: toks.count) {
                     if !buf.isEmpty { out.append(AttributedString(String(buf), attributes: attrs)); buf = .init() }
                     toks[i].strong = strong
                     out.append(styled(toks[i], strong: strong, base: attrs, st))
-                    found += 1
+                    seen.insert(i)
                 } else {
                     buf.append(u)
                 }
             }
             if !buf.isEmpty { out.append(AttributedString(String(buf), attributes: attrs)) }
         }
-        return (out, found)
+        return (out, seen.count)
+    }
+
+    /// A 4-byte UTF-8 sequence for a scalar in planes 15 or 16, percent-encoded.
+    private static let encodedPlaceholder = try! NSRegularExpression(pattern: "%[Ff][34](?:%[89ABab][0-9A-Fa-f]){3}")
+    private static let urlAllowed = CharacterSet.urlPathAllowed.union(.urlQueryAllowed).union(.urlFragmentAllowed)
+
+    /// `url` with each placeholder in it (the markdown parser percent-encodes them, in bare
+    /// autolinks and in "[text](target)" alike) replaced by its span's source, so that
+    /// "https://x.edu/~u" keeps its "~". Marks the placeholders found in `seen`. Returns nil
+    /// when the URL holds none.
+    private static func restoreURL(_ url: URL, _ toks: [Token], _ seen: inout Set<Int>) -> URL? {
+        let s = url.absoluteString
+        let ns = s as NSString
+        var out = ""
+        var cur = 0
+        for m in encodedPlaceholder.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let bytes = ns.substring(with: m.range).split(separator: "%").compactMap { UInt8($0, radix: 16) }
+            guard let u = String(decoding: bytes, as: UTF8.self).unicodeScalars.first,
+                  let i = placeholderIndex(u, count: toks.count) else { continue }
+            out += ns.substring(with: NSRange(location: cur, length: m.range.location - cur))
+            out += urlText(toks[i])
+            seen.insert(i)
+            cur = m.range.location + m.range.length
+        }
+        // Raw placeholder scalars, in case a URL keeps them unencoded.
+        var tail = ""
+        for u in ns.substring(from: cur).unicodeScalars {
+            if let i = placeholderIndex(u, count: toks.count) { tail += urlText(toks[i]); seen.insert(i) } else { tail.unicodeScalars.append(u) }
+        }
+        let rebuilt = out + tail
+        guard rebuilt != s else { return nil }
+        return URL(string: rebuilt) ?? url
+    }
+
+    /// A span's source as it belongs in a URL. A backslash escape stands for the character
+    /// after it, as in a markdown link target ("a\_b" is "a_b"); anything not allowed in a URL
+    /// is percent-encoded.
+    private static func urlText(_ t: Token) -> String {
+        var src = t.src
+        if t.kind == .command, src.count == 2, let c = src.last, c.isASCII, c.isPunctuation || c.isSymbol {
+            src = String(c)
+        }
+        return src.addingPercentEncoding(withAllowedCharacters: urlAllowed) ?? src
     }
 
     private static func styled(_ t: Token, strong: Bool, base: AttributeContainer, _ st: MathStyle) -> AttributedString {
@@ -192,12 +291,17 @@ enum RichText {
         case math(String, indent: Int)
         /// Fenced code (without the fence lines) or a pipe table.
         case code(String, indent: Int)
+        /// A line that is only "---", "***" or "* * *" (three or more of one of - * _).
+        case rule
+        /// Consecutive "> " lines, markers removed, joined with "\n".
+        case quote(String)
     }
 
     private static let listRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-*+•]|\d+[.)])[ \t]+"#)
     // "####" is accepted too: DiscussionFile.append demotes a "### " line in a reply to "#### ",
     // so a stored "####" line was a level-3 heading when it was written.
     private static let headingRegex = try! NSRegularExpression(pattern: #"^ {0,3}(#{1,4})[ \t]+"#)
+    private static let quoteRegex = try! NSRegularExpression(pattern: #"^ {0,3}>(?:[ \t]|$)"#)
     private static let beginRegex =
         try! NSRegularExpression(pattern: #"^\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}"#)
 
@@ -205,11 +309,11 @@ enum RichText {
         re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length))
     }
 
-    /// Width of the leading whitespace (a tab counts 4).
+    /// Width of the leading whitespace in columns. A tab counts 2, one list level.
     private static func leadingWidth<S: StringProtocol>(_ s: S) -> Int {
         var n = 0
         for ch in s {
-            if ch == " " { n += 1 } else if ch == "\t" { n += 4 } else { break }
+            if ch == " " { n += 1 } else if ch == "\t" { n += 2 } else { break }
         }
         return n
     }
@@ -218,12 +322,12 @@ enum RichText {
         String(s.drop(while: { $0 == " " || $0 == "\t" }))
     }
 
-    /// Remove up to `n` columns of leading whitespace.
+    /// Remove up to `n` columns of leading whitespace (a tab counts 2, as in `leadingWidth`).
     private static func dedent(_ s: String, _ n: Int) -> String {
         var w = 0
         var idx = s.startIndex
         while idx < s.endIndex, w < n, s[idx] == " " || s[idx] == "\t" {
-            w += s[idx] == "\t" ? 4 : 1
+            w += s[idx] == "\t" ? 2 : 1
             idx = s.index(after: idx)
         }
         return String(s[idx...])
@@ -238,6 +342,14 @@ enum RichText {
         return t.count >= 3 && t.allSatisfy { $0 == "`" }
     }
 
+    /// A thematic break: three or more of one of "-", "*", "_", spaces allowed between them.
+    private static func isRule(_ t: String, indent: Int) -> Bool {
+        guard indent <= 3 else { return false }
+        let marks = t.filter { $0 != " " && $0 != "\t" }
+        guard marks.count >= 3, let c = marks.first, "-*_".contains(c) else { return false }
+        return marks.allSatisfy { $0 == c }
+    }
+
     /// Nothing, or a single punctuation mark, after a closing delimiter.
     private static func nothingAfter<S: StringProtocol>(_ s: S) -> Bool {
         let t = s.trimmingCharacters(in: .whitespaces)
@@ -249,47 +361,70 @@ enum RichText {
     }
 
     /// If line `i` (trimmed `t`) opens display math, the index of its last line.
-    /// A bare opener ("$$", "\[", "\begin{align}") with no closer runs to the end of the text
-    /// (a streaming tail); an opener with content on its line needs a closer.
+    /// The closer search stops at a blank line, since LaTeX allows none in display math.
+    /// A bare opener ("$$", "\[", "\begin{align}") with no closer runs to that blank line or to
+    /// the end of the text (a streaming tail); an opener with content on its line needs a closer.
     private static func displayEnd(_ lines: [String], _ i: Int, _ t: String) -> Int? {
-        func search(_ closes: (String) -> Bool, toEnd: Bool) -> Int? {
+        func search(_ closes: (String) -> Bool, bare: Bool) -> Int? {
             var j = i + 1
             while j < lines.count {
-                if closes(trim(lines[j])) { return j }
+                let tj = trim(lines[j])
+                if tj.isEmpty {
+                    // A blank line, or the empty tail after a final newline.
+                    if !bare { return nil }
+                    var e = j - 1
+                    while e > i && trim(lines[e]).isEmpty { e -= 1 }
+                    return e
+                }
+                if closes(tj) { return j }
                 j += 1
             }
-            return toEnd ? lines.count - 1 : nil
+            return bare ? lines.count - 1 : nil
         }
         if t.hasPrefix("$$") {
             let rest = t.dropFirst(2)
-            if trim(String(rest)).isEmpty { return search(closesDollars, toEnd: true) }
+            if trim(String(rest)).isEmpty { return search(closesDollars, bare: true) }
             if let r = rest.range(of: "$$") {
                 // "$$...$$" with no other text on the line.
                 return nothingAfter(rest[r.upperBound...]) && r.lowerBound > rest.startIndex ? i : nil
             }
-            return search(closesDollars, toEnd: false)
+            return search(closesDollars, bare: false)
         }
         if t.hasPrefix("\\[") {
             let rest = t.dropFirst(2)
-            if trim(String(rest)).isEmpty { return search({ $0.contains("\\]") }, toEnd: true) }
+            if trim(String(rest)).isEmpty { return search({ $0.contains("\\]") }, bare: true) }
             if let r = rest.range(of: "\\]") { return nothingAfter(rest[r.upperBound...]) ? i : nil }
-            return search({ $0.contains("\\]") }, toEnd: false)
+            return search({ $0.contains("\\]") }, bare: false)
         }
         if let m = match(beginRegex, t) {
             let ns = t as NSString
             let endTag = "\\end{" + ns.substring(with: m.range(at: 1)) + ns.substring(with: m.range(at: 2)) + "}"
-            if t.contains(endTag) { return i }
-            return search({ $0.contains(endTag) }, toEnd: true)
+            let rest = ns.substring(from: m.range.location + m.range.length)
+            // "\begin{...} ... \end{...}" on one line, with no other text after it.
+            if let r = rest.range(of: endTag) { return nothingAfter(rest[r.upperBound...]) ? i : nil }
+            return search({ $0.contains(endTag) }, bare: trim(rest).isEmpty)
         }
         return nil
     }
 
     /// Split a message into blocks, line by line.
     static func split(_ text: String) -> [RawBlock] {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let norm = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = norm.components(separatedBy: "\n")
+        // Multi-line inline math in the whole text (UTF-16 ranges). A line that starts inside
+        // one continues the open block verbatim, so no block rule can cut the span and expose
+        // its "*" or "_" to markdown.
+        let multiLineMath = tokens(in: norm).filter { kind(of: $0.src) == .math && $0.src.contains("\n") }.map(\.range)
+        var lineStart: [Int] = []
+        var offset = 0
+        for l in lines { lineStart.append(offset); offset += (l as NSString).length + 1 }
+
         var out: [RawBlock] = []
         var para: [String]? = nil
         var item: (lines: [String], level: Int, marker: String?, numbered: Bool)? = nil
+        var quote: [String]? = nil
+        // Where the open paragraph, item or quote starts (UTF-16 offset of its first line).
+        var blockStart = 0
         // The most recent list item, so an indented paragraph after a blank line stays in the list.
         var lastItem: (level: Int, numbered: Bool)? = nil
 
@@ -299,6 +434,7 @@ enum RichText {
                 out.append(.item(it.lines.joined(separator: "\n"), level: it.level, marker: it.marker, numbered: it.numbered))
                 item = nil
             }
+            if let q = quote { out.append(.quote(q.joined(separator: "\n"))); quote = nil }
         }
 
         var i = 0
@@ -306,7 +442,20 @@ enum RichText {
             let line = lines[i]
             let t = trim(line)
             let indent = leadingWidth(line)
+            let start = lineStart[i]
             if t.isEmpty { flush(); i += 1; continue }
+
+            // Inside multi-line inline math that began in the open block: keep the line whole,
+            // leading whitespace included (it is math source). A fence line still opens a fence,
+            // since math never holds one and "costs $5" before a fence would otherwise eat it.
+            // A "> " line in an open quote goes to the quote branch, which strips the marker.
+            if para != nil || item != nil || quote != nil, !t.hasPrefix("```"),
+               quote == nil || match(quoteRegex, line) == nil,
+               multiLineMath.contains(where: { $0.location >= blockStart && $0.location < start && start < NSMaxRange($0) }) {
+                if para != nil { para!.append(line) } else if item != nil { item!.lines.append(line) } else { quote!.append(line) }
+                i += 1
+                continue
+            }
 
             // ``` fences
             if t.hasPrefix("```") {
@@ -354,7 +503,31 @@ enum RichText {
                 continue
             }
 
-            // List items: level = min(3, leading spaces / 2)
+            // Rules: "---", "***", "* * *" (before list items, so "* * *" is not a bullet).
+            if isRule(t, indent: indent) {
+                flush()
+                lastItem = nil
+                out.append(.rule)
+                i += 1
+                continue
+            }
+
+            // Quotes: consecutive "> " lines form one block.
+            if let m = match(quoteRegex, line) {
+                let content = (line as NSString).substring(from: m.range.location + m.range.length)
+                if quote != nil {
+                    quote!.append(content)
+                } else {
+                    flush()
+                    lastItem = nil
+                    quote = [content]
+                    blockStart = start
+                }
+                i += 1
+                continue
+            }
+
+            // List items: level = min(3, leading columns / 2), a tab being one level.
             if let m = match(listRegex, line) {
                 flush()
                 let ns = line as NSString
@@ -362,6 +535,7 @@ enum RichText {
                 let marker = ns.substring(with: m.range(at: 2))
                 let numbered = marker.first?.isNumber ?? false
                 item = ([ns.substring(from: m.range.location + m.range.length)], lvl, marker, numbered)
+                blockStart = start
                 lastItem = (lvl, numbered)
                 i += 1
                 continue
@@ -370,17 +544,19 @@ enum RichText {
             // An indented line joins the open item; after a blank line it continues the item
             // as a paragraph of its own.
             if indent > 0, item != nil { item!.lines.append(dropLeading(line)); i += 1; continue }
-            if indent >= 2, para == nil, let li = lastItem {
+            if indent >= 2, para == nil, quote == nil, let li = lastItem {
                 item = ([dropLeading(line)], li.level, nil, li.numbered)
+                blockStart = start
                 i += 1
                 continue
             }
             if para != nil { para!.append(dropLeading(line)); i += 1; continue }
 
-            // A plain line starts a paragraph (and ends any open item).
+            // A plain line starts a paragraph (and ends any open item or quote).
             flush()
             lastItem = nil
             para = [dropLeading(line)]
+            blockStart = start
             i += 1
         }
         flush()
@@ -407,8 +583,11 @@ enum RichText {
             case heading(Inline, level: Int)
             /// `marker` is "" for a continuation paragraph; `markerWidth` is the marker column.
             case item(Inline, level: Int, marker: String, markerWidth: CGFloat)
-            case math(String, indent: Int)
-            case code(String, indent: Int)
+            /// `lead` is the leading inset: the text column of the list item the box sits under.
+            case math(String, lead: CGFloat)
+            case code(String, lead: CGFloat)
+            case rule
+            case quote(Inline)
         }
         let id: Int
         let kind: Kind
@@ -416,6 +595,9 @@ enum RichText {
     }
 
     static func clampedSize(_ s: Double) -> Double { min(18, max(12, s)) }
+
+    /// Gap between a list marker column and the item text.
+    static let markerGap: CGFloat = 6
 
     /// Inline styles at text size `size`: SF Mono at size×12.5/14 (medium inside strong
     /// emphasis and in headings), math.ink on math.bg, delimiters in ink3.
@@ -432,6 +614,14 @@ enum RichText {
         let scale = CGFloat(size / 14)
         var out: [Block] = []
         var prev: RawBlock? = nil
+        // The list a nested display-math or code box belongs to: its last item's level and marker width.
+        var list: (level: Int, width: CGFloat)? = nil
+        func lead(_ indent: Int) -> CGFloat {
+            guard indent > 0 else { list = nil; return 0 }
+            guard let l = list else { return 16 * CGFloat(indent) }
+            // Under the item one level up (or the last item, if that is shallower): its text column.
+            return 16 * CGFloat(min(l.level, indent - 1)) + l.width + markerGap
+        }
         for (n, raw) in split(text).enumerated() {
             var top: CGFloat = 0
             if let p = prev {
@@ -440,19 +630,29 @@ enum RichText {
             let kind: Block.Kind
             switch raw {
             case .paragraph(let s):
+                list = nil
                 let bold = isBoldLine(s)
                 if bold && prev != nil { top += 6 }
                 kind = .paragraph(inline(s, style: body), boldLine: bold)
             case .heading(let s, let level):
+                list = nil
                 if prev != nil { top += 6 }
                 kind = .heading(inline(s, style: head), level: level)
             case .item(let s, let level, let marker, let numbered):
                 let shown = marker.map { numbered ? $0 : ["•", "◦", "▪"][min(level, 2)] } ?? ""
-                kind = .item(inline(s, style: body), level: level, marker: shown, markerWidth: (numbered ? 22 : 14) * scale)
+                let width = (numbered ? 22 : 14) * scale
+                list = (level, width)
+                kind = .item(inline(s, style: body), level: level, marker: shown, markerWidth: width)
             case .math(let s, let indent):
-                kind = .math(s, indent: indent)
+                kind = .math(s, lead: lead(indent))
             case .code(let s, let indent):
-                kind = .code(s, indent: indent)
+                kind = .code(s, lead: lead(indent))
+            case .rule:
+                list = nil
+                kind = .rule
+            case .quote(let s):
+                list = nil
+                kind = .quote(inline(s, style: body))
             }
             out.append(Block(id: n, kind: kind, top: top))
             prev = raw
@@ -463,16 +663,51 @@ enum RichText {
     /// The characters a block puts on screen (list markers included), for the self-checks.
     static func plainText(_ b: Block) -> String {
         switch b.kind {
-        case .paragraph(let t, _), .heading(let t, _): return String(t.attr.characters)
+        case .paragraph(let t, _), .heading(let t, _), .quote(let t): return String(t.attr.characters)
         case .item(let t, _, let marker, _): return marker + " " + String(t.attr.characters)
         case .math(let s, _), .code(let s, _): return s
+        case .rule: return ""
         }
+    }
+
+    // MARK: Prose and box metrics
+
+    /// Prose metrics for the "messageFont" setting. "serif" (the default) is New York at the
+    /// text size with lineSpacing 0.32×size; "sans" is SF Pro at size×13.5/14 with lineSpacing
+    /// 4×size/14. Math and code stay SF Mono either way.
+    struct ProseStyle: Equatable {
+        let sans: Bool
+        let size: Double
+        let lineSpacing: Double
+
+        init(size: Double, messageFont: String) {
+            sans = messageFont == "sans"
+            self.size = sans ? size * 13.5 / 14 : size
+            lineSpacing = sans ? 4 * size / 14 : size * 0.32
+        }
+
+        func font(_ weight: Font.Weight = .regular, plus: Double = 0) -> Font {
+            .system(size: size + plus, weight: weight, design: sans ? .default : .serif)
+        }
+    }
+
+    /// Bottom padding of a display-math or code box: 8 pt, plus the height of a horizontal
+    /// scroller when scroll bars take space (legacy style, as with "Show scroll bars: Always"),
+    /// so the scroller never covers the last line.
+    static func boxBottomInset(legacyScrollers: Bool) -> CGFloat {
+        8 + (legacyScrollers ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0)
     }
 
     // MARK: Self-checks
 
+    private static let lineQuoteMarker = try! NSRegularExpression(pattern: #"\n[ \t]{0,3}>[ \t]?"#)
+
+    /// Whitespace runs collapsed, and a "> " at the start of a line dropped (a quote block
+    /// strips it from math that spans quoted lines). Applied to both sides of a comparison.
     private static func squash(_ s: String) -> String {
-        s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let t = lineQuoteMarker.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length),
+                                                          withTemplate: "\n")
+        return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// Headless check: every math span of every message reaches the screen verbatim (up to
@@ -486,10 +721,12 @@ enum RichText {
             var mathText: [String] = []
             for b in bs {
                 switch b.kind {
-                case .paragraph(let i, _), .heading(let i, _), .item(let i, _, _, _):
+                case .paragraph(let i, _), .heading(let i, _), .item(let i, _, _, _), .quote(let i):
                     mathText += i.tokens.filter { $0.kind == .math }.map(\.src)
                 case .math(let s, _), .code(let s, _):
                     mathText.append(s)
+                case .rule:
+                    break
                 }
             }
             let pool = squash(mathText.joined(separator: "\u{1}"))
@@ -497,7 +734,10 @@ enum RichText {
                 spans += 1
                 if !pool.contains(squash(tok.src)) { failures.append(tok.src) }
             }
-            if bs.map(plainText).joined().unicodeScalars.contains(where: isPlaceholderRange) {
+            // A private-use scalar on screen that the message itself does not hold is a
+            // placeholder that was never restored.
+            let own = Set(t.unicodeScalars.filter { $0.value >= placeholderBase })
+            if bs.map(plainText).joined().unicodeScalars.contains(where: { $0.value >= placeholderBase && !own.contains($0) }) {
                 failures.append("placeholder left in: " + String(t.prefix(60)))
             }
         }
@@ -523,6 +763,8 @@ enum RichText {
     private var order: [Key] = []
     private let capacity = 500
     private var live: [UUID: (time: TimeInterval, size: Double, blocks: [RichText.Block])] = [:]
+    /// Parses done so far (for the self-check).
+    private(set) var parses = 0
 
     func blocks(_ text: String, size: Double, streaming: Bool, owner: UUID) -> [RichText.Block] {
         let key = Key(hash: text.hashValue, length: text.utf8.count, size: size)
@@ -533,6 +775,7 @@ enum RichText {
         let now = ProcessInfo.processInfo.systemUptime
         if streaming, let l = live[owner], l.size == size, now - l.time < Self.streamInterval { return l.blocks }
         let b = RichText.blocks(text, size: size)
+        parses += 1
         if streaming {
             if live.count > 64 { live.removeAll() }
             live[owner] = (now, size, b)
@@ -552,8 +795,8 @@ enum RichText {
 
 // MARK: - Views
 
-/// The body of one chat message (prose, lists, headings, math, code). The transcript column
-/// uses only this view; RichText owns how text is parsed and styled.
+/// The body of one chat message (prose, lists, headings, quotes, math, code). The transcript
+/// column uses only this view; RichText owns how text is parsed and styled.
 struct MessageBody: View {
     let text: String
     /// Draw the body in the danger color (agent errors).
@@ -561,17 +804,23 @@ struct MessageBody: View {
     /// Streaming messages may reuse a parse from the last 100 ms.
     var isStreaming = false
     @AppStorage("textSize") private var textSize = 14.0
+    /// "serif" (New York, the default) or "sans" (SF Pro), from Settings > Reading.
+    @AppStorage("messageFont") private var messageFont = "serif"
     @State private var owner = UUID()
     /// Bumped 100 ms after the last streamed change, so a throttled parse never goes stale.
     @State private var refresh = 0
+    /// Scroll bars take space (legacy style), so display boxes leave room for their scroller.
+    @State private var legacyScrollers = NSScroller.preferredScrollerStyle == .legacy
 
     var body: some View {
         let size = RichText.clampedSize(textSize)
         let _ = refresh
         let blocks = RenderCache.shared.blocks(text, size: size, streaming: isStreaming, owner: owner)
+        let prose = RichText.ProseStyle(size: size, messageFont: messageFont)
+        let boxBottom = RichText.boxBottomInset(legacyScrollers: legacyScrollers)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { b in
-                RichBlockView(block: b, size: size, color: isError ? Theme.danger : Theme.ink1)
+                RichBlockView(block: b, size: size, prose: prose, boxBottom: boxBottom, isError: isError)
                     .padding(.top, b.top)
             }
         }
@@ -580,69 +829,103 @@ struct MessageBody: View {
             try? await Task.sleep(nanoseconds: UInt64(RenderCache.streamInterval * 1.2 * 1e9))
             if !Task.isCancelled { refresh &+= 1 }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+            legacyScrollers = NSScroller.preferredScrollerStyle == .legacy
+        }
     }
 }
 
-/// One block: Paragraph, Heading, ListItem, DisplayMath or CodeBlock.
+/// One block: Paragraph, Heading, ListItem, Quote, Rule, DisplayMath or CodeBlock.
 private struct RichBlockView: View {
     let block: RichText.Block
     let size: Double
-    let color: Color
+    let prose: RichText.ProseStyle
+    let boxBottom: CGFloat
+    let isError: Bool
 
     private var mono: Font { .system(size: size * 12.5 / 14, design: .monospaced) }
+    private var color: Color { isError ? Theme.danger : Theme.ink1 }
 
     var body: some View {
         switch block.kind {
         case .paragraph(let t, _):
-            prose(t.attr, font: .system(size: size, design: .serif))
+            text(t.attr, font: prose.font(), color: color)
         case .heading(let t, let level):
-            prose(t.attr, font: .system(size: level <= 2 ? size + 1 : size, weight: .semibold, design: .serif))
+            text(t.attr, font: prose.font(.semibold, plus: level <= 2 ? 1 : 0), color: color)
         case .item(let t, let level, let marker, let width):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: RichText.markerGap) {
                 Text(verbatim: marker)
                     .font(.system(size: size))
                     .foregroundStyle(Theme.ink2)
                     .fixedSize()
                     .frame(minWidth: width, alignment: .leading)
-                prose(t.attr, font: .system(size: size, design: .serif))
+                text(t.attr, font: prose.font(), color: color)
             }
             .padding(.leading, 16 * CGFloat(level))
-        case .math(let raw, let indent):
+        case .quote(let t):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Theme.ink3)
+                    .frame(width: 2)
+                text(t.attr, font: prose.font(), color: isError ? Theme.danger : Theme.ink2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        case .rule:
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(maxWidth: .infinity)
+                .frame(height: 1)
+                .padding(.vertical, 4)
+                .accessibilityHidden(true)
+        case .math(let raw, let lead):
             verbatimBox(raw, ink: Theme.mathInk)
                 .background(Theme.mathBG, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.leading, 16 * CGFloat(indent))
-        case .code(let raw, let indent):
+                .padding(.leading, lead)
+        case .code(let raw, let lead):
             verbatimBox(raw, ink: Theme.ink1)
                 .background(Theme.paperSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
-                .padding(.leading, 16 * CGFloat(indent))
+                .padding(.leading, lead)
         }
     }
 
-    private func prose(_ a: AttributedString, font: Font) -> some View {
+    private func text(_ a: AttributedString, font: Font, color: Color) -> some View {
         Text(a)
             .font(font)
-            .lineSpacing(size * 0.32)
+            .lineSpacing(prose.lineSpacing)
             .foregroundStyle(color)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Raw text in SF Mono that scrolls sideways instead of wrapping (math is never reflowed).
+    /// A box whose text fits is drawn without a scroll view. Otherwise the text sits in a
+    /// horizontal scroll view with no vertical axis that does not bounce, so a vertical wheel
+    /// or trackpad scroll over it goes on to the transcript, and its bottom inset leaves room
+    /// for a legacy (always visible) horizontal scroller.
     private func verbatimBox(_ raw: String, ink: Color) -> some View {
-        ScrollView(.horizontal) {
-            Text(verbatim: raw)
-                .font(mono)
-                .lineSpacing(3 * size / 14)
-                .foregroundStyle(ink)
-                .textSelection(.enabled)
-                .fixedSize()
-                .padding(.vertical, 8)
-                .padding(.horizontal, 10)
+        ViewThatFits(in: .horizontal) {
+            boxText(raw, ink: ink, bottom: 8)
+            ScrollView(.horizontal) {
+                boxText(raw, ink: ink, bottom: boxBottom)
+            }
+            .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .scrollIndicators(.automatic)
-        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func boxText(_ raw: String, ink: Color, bottom: CGFloat) -> some View {
+        Text(verbatim: raw)
+            .font(mono)
+            .lineSpacing(3 * size / 14)
+            .foregroundStyle(ink)
+            .textSelection(.enabled)
+            .fixedSize()
+            .padding(.top, 8)
+            .padding(.bottom, bottom)
+            .padding(.horizontal, 10)
     }
 }
 
@@ -697,6 +980,22 @@ extension RichText {
             Case(src: "two lines $a+\nb$ joined, but $a\n\nb$ not", math: ["$a+\nb$"]),
             Case(src: "$$\\sum_{n=0}^{4}4^n = 341$$ inline display, and \\[a*b*c\\] too",
                  math: ["$$\\sum_{n=0}^{4}4^n = 341$$", "\\[a*b*c\\]"]),
+            // Review 12: a backslash before a newline is kept (markdown would drop it as a hard break).
+            Case(src: "ends in a backslash \\\nnext **b**", math: [], others: ["\\"]),
+            Case(src: "two \\\\\nthree \\\\\\\nfour", math: [], others: ["\\\\", "\\\\", "\\"]),
+            // Review 2: multi-line inline math whose next line looks like a list item, a heading,
+            // a table row or a display opener stays one span, with its "*" and indentation intact.
+            Case(src: "we bound $\\sum_i a_i\n- b*c*$ by", math: ["$\\sum_i a_i\n- b*c*$"], others: []),
+            Case(src: "so $a\n+ b_1*c_2*d$ holds", math: ["$a\n+ b_1*c_2*d$"], others: []),
+            Case(src: "inline $$a\n+ b*c*$$ display", math: ["$$a\n+ b*c*$$"], others: []),
+            Case(src: "paren \\(a\n+ b*c*\\) form", math: ["\\(a\n+ b*c*\\)"], others: []),
+            Case(src: "the set $\\{x\n| x*y* > 0\\}$ here", math: ["$\\{x\n| x*y* > 0\\}$"]),
+            Case(src: "level $a\n# b*c*$ ok", math: ["$a\n# b*c*$"], others: []),
+            Case(src: "keep $x+\n   y*z*$ spaces", math: ["$x+\n   y*z*$"], others: []),
+            // Review 7: other private-use characters (SF Symbols at U+100000 and up) do not turn styling off.
+            Case(src: "symbol \u{100000} with $a*b*$ and **bold**", math: ["$a*b*$"], others: []),
+            // \[ ... \] across a blank line is not math, and its opener stays protected.
+            Case(src: "\\[ a\n\nb \\]", math: [], others: ["\\[", "\\]"]),
         ]
         let style = mathStyle(size: 14)
         func expected(_ c: Case, _ toks: [Token]) -> String {
@@ -739,15 +1038,49 @@ extension RichText {
                 if shaded != wantShaded {
                     fails.append("\(name)\(path): shaded \(shaded.debugDescription), want \(wantShaded.debugDescription)")
                 }
-                if plain.unicodeScalars.contains(where: isPlaceholderRange) { fails.append("\(name)\(path): placeholder left") }
+                let own = Set(c.src.unicodeScalars)
+                if plain.unicodeScalars.contains(where: { $0.value >= placeholderBase && !own.contains($0) }) {
+                    fails.append("\(name)\(path): placeholder left")
+                }
             }
-            // Through the block renderer: no character lost or added (whitespace aside).
+            // Through the block renderer: no character lost or added (whitespace aside), and
+            // every expected math span reaches the screen whole.
             let toks = inline(c.src, style: style).tokens
-            let shown = blocks(c.src, size: 14).map(plainText).joined(separator: "\n")
+            let bs = blocks(c.src, size: 14)
+            let shown = bs.map(plainText).joined(separator: "\n")
             if noSpace(shown) != noSpace(expected(c, toks)) {
                 fails.append("\(name): blocks show \(shown.debugDescription)")
             }
+            let (_, _, blockFails) = selfCheck([c.src])
+            if !blockFails.isEmpty { fails.append("\(name): selfCheck \(blockFails)") }
         }
+
+        // Review 1: a "~" (or a backslash escape) in a link target is put back into the URL, the
+        // paragraph keeps its markdown, and nothing falls back to raw text.
+        let links: [(src: String, shown: String, url: String)] = [
+            ("see https://www.cs.x.edu/~name/ for **more**", "see https://www.cs.x.edu/~name/ for more", "https://www.cs.x.edu/~name/"),
+            ("[home](https://x.edu/~u) and **more**", "home and more", "https://x.edu/~u"),
+            ("[a](https://x.edu/~u/~v?q=1) **b**", "a b", "https://x.edu/~u/~v?q=1"),
+            ("[t](https://x.edu/a\\_b) **b**", "t b", "https://x.edu/a_b"),
+            ("<https://x.edu/~u> and **more**", "https://x.edu/~u and more", "https://x.edu/~u"),
+        ]
+        for l in links {
+            let r = inline(l.src, style: style)
+            let plain = String(r.attr.characters)
+            let urls = Set(r.attr.runs.compactMap { $0.link?.absoluteString })
+            let bold = r.attr.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) ?? false }
+            if plain != l.shown || urls != [l.url] || !bold {
+                fails.append("link \(l.src.debugDescription): shown \(plain.debugDescription), urls \(urls), bold \(bold)")
+            }
+        }
+
+        // Review 7: a placeholder collision falls back to raw text, and too many spans to mask do too.
+        let clash = "clash \u{F0000} with $x$"
+        if String(inline(clash, style: style).attr.characters) != clash { fails.append("placeholder collision not drawn raw") }
+        let many = String(repeating: "~", count: maxTokens + 1)
+        let manyR = inline(many, style: style)
+        if !manyR.tokens.isEmpty || String(manyR.attr.characters) != many { fails.append("over \(maxTokens) spans not drawn raw") }
+        if selfCheck(["symbol \u{100000} with $x$"]).2.count != 0 { fails.append("selfCheck: false failure on U+100000") }
 
         // Block structure.
         typealias B = RawBlock
@@ -762,7 +1095,9 @@ extension RichText {
             ("\\begin{align*}\na&=b\\\\\nc&=d\n\\end{align*}\ntext",
              [.math("\\begin{align*}\na&=b\\\\\nc&=d\n\\end{align*}", indent: 0), .paragraph("text")]),
             ("\\begin{equation}x\\end{equation}", [.math("\\begin{equation}x\\end{equation}", indent: 0)]),
+            ("\\begin{equation} x \\end{equation}.", [.math("\\begin{equation} x \\end{equation}.", indent: 0)]),
             ("streaming\n$$\n\\int_0^1", [.paragraph("streaming"), .math("$$\n\\int_0^1", indent: 0)]),
+            ("streaming\n\\begin{align}\na&=b", [.paragraph("streaming"), .math("\\begin{align}\na&=b", indent: 0)]),
             ("```swift\nlet a = 1\n  let b = 2\n```\nafter", [.code("let a = 1\n  let b = 2", indent: 0), .paragraph("after")]),
             ("| a | b |\n|---|---|\n| 1 | 2 |\nafter", [.code("| a | b |\n|---|---|\n| 1 | 2 |", indent: 0), .paragraph("after")]),
             ("|S| is the size of S", [.paragraph("|S| is the size of S")]),
@@ -785,6 +1120,42 @@ extension RichText {
                 .item("a", level: 0, marker: "-", numbered: false),
                 .item("Suggested fix: $x$\nand more", level: 1, marker: "-", numbered: false)]),
             ("**Bold line**\n- item", [.paragraph("**Bold line**"), .item("item", level: 0, marker: "-", numbered: false)]),
+            // Review 2: a line that starts inside multi-line inline math continues the open block verbatim.
+            ("we bound $\\sum_i a_i\n- b*c*$ by", [.paragraph("we bound $\\sum_i a_i\n- b*c*$ by")]),
+            ("so $a\n+ b_1*c_2*d$", [.paragraph("so $a\n+ b_1*c_2*d$")]),
+            ("x $$a\n+ b$$ y", [.paragraph("x $$a\n+ b$$ y")]),
+            ("x \\(a\n+ b\\) y", [.paragraph("x \\(a\n+ b\\) y")]),
+            ("x $$a\n$$\nb$$ y", [.paragraph("x $$a\n$$\nb$$ y")]),
+            ("- item $x\n  - y*z*$ end\n- next", [
+                .item("item $x\n  - y*z*$ end", level: 0, marker: "-", numbered: false),
+                .item("next", level: 0, marker: "-", numbered: false)]),
+            ("a $x+\n   y$ b", [.paragraph("a $x+\n   y$ b")]),
+            ("cost $5\n```\nx$y\n```", [.paragraph("cost $5"), .code("x$y", indent: 0)]),
+            // Review 3: the display-math closer search stops at a blank line.
+            ("$$a + b\n\ntext paragraph\n\n$$y$$",
+             [.paragraph("$$a + b"), .paragraph("text paragraph"), .math("$$y$$", indent: 0)]),
+            ("\\[ a + b\nprose\n\nlater \\(x\\) and \\[y\\] inline",
+             [.paragraph("\\[ a + b\nprose"), .paragraph("later \\(x\\) and \\[y\\] inline")]),
+            ("\\begin{equation} x = 1\nwhere x is", [.paragraph("\\begin{equation} x = 1\nwhere x is")]),
+            ("$$\nx^2\n\nafter", [.math("$$\nx^2", indent: 0), .paragraph("after")]),
+            ("\\begin{align}\na&=b\n\nafter", [.math("\\begin{align}\na&=b", indent: 0), .paragraph("after")]),
+            ("$$\nx^2\n", [.math("$$\nx^2", indent: 0)]),
+            // Review 4: "\begin{...} ... \end{...}" followed by prose is not display math.
+            ("\\begin{equation} x \\end{equation} and more", [.paragraph("\\begin{equation} x \\end{equation} and more")]),
+            // Review 9: a tab is one list level.
+            ("- a\n\t- b\n\t\t- c", [
+                .item("a", level: 0, marker: "-", numbered: false), .item("b", level: 1, marker: "-", numbered: false),
+                .item("c", level: 2, marker: "-", numbered: false)]),
+            ("- a\n\t```\n\t\tcode\n\t```", [.item("a", level: 0, marker: "-", numbered: false), .code("\tcode", indent: 1)]),
+            // Review 12: rules and quotes.
+            ("a\n\n---\n\n* * *\n***\nb", [.paragraph("a"), .rule, .rule, .rule, .paragraph("b")]),
+            ("- a\n- - -\n___", [.item("a", level: 0, marker: "-", numbered: false), .rule, .rule]),
+            ("-- not a rule\n**bold**", [.paragraph("-- not a rule\n**bold**")]),
+            ("> one $a*b*$\n> two\nafter", [.quote("one $a*b*$\ntwo"), .paragraph("after")]),
+            ("Intro\n> quoted\n>\n> more", [.paragraph("Intro"), .quote("quoted\n\nmore")]),
+            ("x >= 3\n>= 4", [.paragraph("x >= 3\n>= 4")]),
+            ("> we have $a\n> + b*c*$ ok\n> $x\n+ y$ lazy", [.quote("we have $a\n+ b*c*$ ok\n$x\n+ y$ lazy")]),
+            ("we have $a\n> b$ here", [.paragraph("we have $a\n> b$ here")]),
         ]
         for (src, want) in structure {
             let got = split(src)
@@ -797,7 +1168,53 @@ extension RichText {
         let spaced = blocks("Intro\n\n**Checks**\n- a\n- b", size: 14).map(\.top)
         if spaced != [0, 14, 8, 3] { fails.append("block spacing \(spaced) != [0, 14, 8, 3]") }
 
-        // Render cache: a streaming parse under 100 ms old is reused; the final text is parsed.
+        // Quote blocks render inline markdown and math as usual.
+        if case .quote(let q) = blocks("> **b** and $a*b*$", size: 14).first?.kind {
+            if String(q.attr.characters) != "b and $a*b*$" || q.tokens.map(\.src) != ["$a*b*$"] {
+                fails.append("quote inline: \(String(q.attr.characters).debugDescription)")
+            }
+        } else { fails.append("quote block missing") }
+        let quoted = selfCheck(["> we have $a\n> + b*c*$ ok\n> $x\n+ y$ lazy"])
+        if quoted.1 != 2 || !quoted.2.isEmpty { fails.append("selfCheck on quoted multi-line math: \(quoted)") }
+
+        // Review 8: a box under a list item lines up with the item's text column
+        // (16 × level + marker column + 6).
+        func leads(_ s: String, size: Double = 14) -> [CGFloat] {
+            blocks(s, size: size).compactMap {
+                switch $0.kind {
+                case .math(_, let l), .code(_, let l): return l
+                default: return nil
+                }
+            }
+        }
+        let leadCases: [(String, Double, [CGFloat])] = [
+            ("- a\n  $$\n  x\n  $$", 14, [20]),
+            ("1. a\n   $$x$$", 14, [28]),
+            ("- a\n  - b\n    ```\n    code\n    ```", 14, [36]),
+            ("- a\n  - b\n  $$x$$", 14, [20]),
+            ("- a\n  $$x$$", 18, [14 * 18 / 14 + 6]),
+            ("$$x$$", 14, [0]),
+            ("text\n\n    ```\n    code\n    ```", 14, [32]),
+        ]
+        for (src, size, want) in leadCases where leads(src, size: size) != want {
+            fails.append("box lead \(src.debugDescription) at \(size): \(leads(src, size: size)) != \(want)")
+        }
+
+        // Review 11: the "messageFont" setting.
+        let sans = ProseStyle(size: 14, messageFont: "sans"), serif = ProseStyle(size: 14, messageFont: "serif")
+        if !sans.sans || sans.size != 13.5 || sans.lineSpacing != 4 { fails.append("sans prose style \(sans)") }
+        if serif.sans || serif.size != 14 || abs(serif.lineSpacing - 4.48) > 1e-9 { fails.append("serif prose style \(serif)") }
+        if ProseStyle(size: 18, messageFont: "sans").lineSpacing != 4 * 18.0 / 14 { fails.append("sans line spacing does not scale") }
+        if ProseStyle(size: 14, messageFont: "other") != serif { fails.append("unknown messageFont is not serif") }
+
+        // Review 10: a legacy scroller gets its own room below the last line.
+        if boxBottomInset(legacyScrollers: false) != 8
+            || boxBottomInset(legacyScrollers: true) < 8 + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) {
+            fails.append("box bottom inset")
+        }
+
+        // Render cache: a streaming parse under 100 ms old is reused; the final text is parsed
+        // once; another text size is a separate entry (review 6: count the parses).
         if Thread.isMainThread {
             MainActor.assumeIsolated {
                 let cache = RenderCache()
@@ -809,9 +1226,13 @@ extension RichText {
                     fails.append("cache: streaming parse not throttled")
                 }
                 if c.map(plainText) != ["first second"] { fails.append("cache: final text not parsed") }
-                if cache.blocks("first second", size: 16, streaming: false, owner: owner).isEmpty {
-                    fails.append("cache: text size not part of the key")
-                }
+                let n = cache.parses
+                _ = cache.blocks("first second", size: 14, streaming: false, owner: owner)
+                if cache.parses != n { fails.append("cache: finished text parsed again") }
+                _ = cache.blocks("first second", size: 16, streaming: false, owner: owner)
+                if cache.parses != n + 1 { fails.append("cache: text size not part of the key") }
+                _ = cache.blocks("first second", size: 16, streaming: false, owner: owner)
+                if cache.parses != n + 1 { fails.append("cache: size-16 entry not reused") }
             }
         }
         return fails
