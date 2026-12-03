@@ -8,7 +8,7 @@ import AppKit
 /// width, so dragging the divider keeps enlarging the graph.
 struct GraphColumn: View {
     @EnvironmentObject var o: Orchestrator
-    @AppStorage("roundLimit") private var roundLimit = 3
+    @AppStorage("roundLimit") private var roundLimit = Prefs.roundLimitDefault
     @State private var selNode: Speaker?
     @State private var selEdge: InteractionGraph.Edge?
     @State private var hint: String?
@@ -402,11 +402,23 @@ struct GraphCanvas: View {
 
     @State private var linkFrom: Speaker?
     @State private var linkTo: CGPoint = .zero          // view point
+    /// Set by Escape while an arrow is being drawn; the rest of that drag is ignored.
+    @State private var linkCancelled = false
     @State private var dragOrigin: CGPoint?             // logical point
-    @State private var hovered: Speaker?
-    @State private var handCursor: Set<Speaker> = []    // blocks that pushed openHand
-    @State private var closedHand = false
+    /// True while a block or port drag is in progress. Gesture state also resets when a drag
+    /// is cancelled (onEnded is not called then), so the cleanup in onChange always runs.
+    @GestureState private var blockDragging = false
+    @GestureState private var portDragging = false
+    /// Blocks and ports under the pointer. Sets, so the order in which enter and exit events
+    /// arrive does not matter.
+    @State private var blockHover: Set<Speaker> = []
+    @State private var portHover: Set<Speaker> = []
+    /// True while the board has its one cursor pushed (see setCursor).
+    @State private var cursorPushed = false
     @State private var targeted = false
+    /// The board joins the focus loop only after a click, so it never takes the window's
+    /// initial focus ahead of the message field. It leaves the loop again when it loses focus.
+    @State private var focusArmed = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -440,11 +452,15 @@ struct GraphCanvas: View {
                     .allowsHitTesting(false)
             }
         }
-        .focusable()
+        .focusable(focusArmed)
         .focused($focused)
         .focusEffectDisabled()
+        // The focus request waits until the update that made the board focusable has run.
+        .onChange(of: focusArmed) { _, armed in if armed { focused = true } }
+        .onChange(of: focused) { _, on in if !on { focusArmed = false } }
         .onKeyPress(.escape) {
             guard selNode != nil || selEdge != nil || hint != nil || linkFrom != nil else { return .ignored }
+            if linkFrom != nil { linkCancelled = true }
             selNode = nil
             selEdge = nil
             hint = nil
@@ -452,7 +468,9 @@ struct GraphCanvas: View {
             return .handled
         }
         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
-            guard let s = selNode, let n = g.node(s) else { return .ignored }
+            // Command, Option and Control arrows belong to menus and text navigation.
+            guard press.modifiers.isDisjoint(with: [.command, .option, .control]),
+                  let s = selNode, let n = g.node(s) else { return .ignored }
             let step: Double = press.modifiers.contains(.shift) ? 1 : 10
             var p = CGPoint(x: n.x, y: n.y)
             switch press.key {
@@ -480,11 +498,17 @@ struct GraphCanvas: View {
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { hint = nil }
         }
-        .onDisappear {
-            for _ in handCursor { NSCursor.pop() }
-            handCursor = []
-            if closedHand { NSCursor.pop(); closedHand = false }
+        // Cleanup for a drag that ended or was cancelled. It runs after onEnded, which has
+        // already done the same, so it only matters for a cancel.
+        .onChange(of: blockDragging) { _, on in if !on { dragOrigin = nil } }
+        .onChange(of: portDragging) { _, on in
+            if !on {
+                linkFrom = nil
+                linkCancelled = false
+            }
         }
+        .onChange(of: cursor) { _, c in setCursor(c) }
+        .onDisappear { setCursor(.none) }
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Interaction graph")
@@ -504,7 +528,7 @@ struct GraphCanvas: View {
                 block(n, m, p: p, reachable: reach.contains(n.who))
             }
             ForEach(g.nodes, id: \.who) { n in
-                pill(n, m, canvasHeight: size.height)
+                pill(n, m)
             }
             drawing(m)
         }
@@ -513,7 +537,7 @@ struct GraphCanvas: View {
         .coordinateSpace(.named(Self.space))
         .gesture(SpatialTapGesture().onEnded { v in
             // Local coordinates of this ZStack are board coordinates.
-            focused = true
+            takeFocus()
             hint = nil
             if let e = m.nearestEdge(in: g, to: v.location) {
                 selEdge = e
@@ -586,9 +610,12 @@ struct GraphCanvas: View {
                 gc.stroke(line, with: .color(Theme.chalk), style: StrokeStyle(lineWidth: 2.5 * k, lineCap: .round))
                 gc.fill(head, with: .color(Theme.chalk))
             } else {
-                // One layer at 55%, so the line and head do not double up where they meet.
-                gc.drawLayer { layer in
-                    layer.opacity = 0.55
+                // The 55% is set on the outer context, so it applies to the composited layer as
+                // a whole and the line and head do not double up where they meet. (Set inside
+                // the layer, it would apply to each drawing call separately.)
+                var faint = gc
+                faint.opacity = 0.55
+                faint.drawLayer { layer in
                     layer.stroke(line, with: .color(Theme.chalk), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
                     layer.fill(head, with: .color(Theme.chalk))
                 }
@@ -603,7 +630,7 @@ struct GraphCanvas: View {
         let tint = s.chalk
         let working = status[s] != nil
         let selected = selNode == s
-        let lit = selected || hovered == s
+        let lit = selected || blockHover.contains(s)
         let r = 9 * m.s
         let dim = reachable ? 1.0 : 0.42
         return ZStack {
@@ -642,42 +669,34 @@ struct GraphCanvas: View {
         }
         .frame(width: Self.box.width * m.s, height: Self.box.height * m.s)
         .contentShape(Rectangle())
+        // Before the port overlay, so the block's hover area is the block alone.
+        .onHover { inside in
+            if inside { blockHover.insert(s) } else { blockHover.remove(s) }
+        }
         .overlay(alignment: .topLeading) {
             if g.editor == s { editorTag(m).opacity(dim) }
         }
         .overlay(alignment: .trailing) {
             port(s, m).opacity(dim).offset(x: 11)
         }
-        .onHover { inside in
-            if inside {
-                hovered = s
-                if !handCursor.contains(s) { NSCursor.openHand.push(); handCursor.insert(s) }
-            } else {
-                if hovered == s { hovered = nil }
-                if handCursor.contains(s) { NSCursor.pop(); handCursor.remove(s) }
-            }
-        }
         .onDisappear {
-            if handCursor.contains(s) { NSCursor.pop(); handCursor.remove(s) }
-            if hovered == s { hovered = nil }
+            blockHover.remove(s)
+            portHover.remove(s)
         }
         .onTapGesture { select(s) }
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.space))
+                .updating($blockDragging) { _, on, _ in on = true }
                 .onChanged { v in
                     if dragOrigin == nil {
                         dragOrigin = CGPoint(x: n.x, y: n.y)
                         select(s)
-                        if !closedHand { NSCursor.closedHand.push(); closedHand = true }
                     }
                     if let d = dragOrigin {
                         g.move(s, to: CGPoint(x: d.x + v.translation.width / m.s, y: d.y + v.translation.height / m.s))
                     }
                 }
-                .onEnded { _ in
-                    dragOrigin = nil
-                    if closedHand { NSCursor.pop(); closedHand = false }
-                }
+                .onEnded { _ in dragOrigin = nil }
         )
         .help(status[s] ?? "")
         .accessibilityElement(children: .ignore)
@@ -691,7 +710,49 @@ struct GraphCanvas: View {
         selNode = s
         selEdge = nil
         hint = nil
-        focused = true
+        takeFocus()
+    }
+
+    /// Focuses the board after a click. The first click only makes the board focusable; the
+    /// onChange of focusArmed then asks for focus, once `.focusable(true)` has been applied.
+    private func takeFocus() {
+        if focusArmed { focused = true } else { focusArmed = true }
+    }
+
+    // MARK: Cursor
+
+    /// The board's cursor, from what is under the pointer and what is being dragged.
+    private enum BoardCursor: Equatable {
+        case none, openHand, closedHand, crosshair
+
+        var ns: NSCursor? {
+            switch self {
+            case .none: nil
+            case .openHand: .openHand
+            case .closedHand: .closedHand
+            case .crosshair: .crosshair
+            }
+        }
+    }
+
+    private var cursor: BoardCursor {
+        if blockDragging { return .closedHand }
+        if portDragging || !portHover.isEmpty { return .crosshair }
+        return blockHover.isEmpty ? .none : .openHand
+    }
+
+    /// Pops the cursor the board pushed, if any, and pushes `c`. The board keeps at most one
+    /// cursor on the stack, so its top is always the one wanted, whatever order the hover
+    /// events of a block and its port arrive in.
+    private func setCursor(_ c: BoardCursor) {
+        if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+        if let ns = c.ns {
+            ns.push()
+            cursorPushed = true
+        }
     }
 
     /// "Claude, working, reading main.tex", "Qwen, next", "Gemini, may edit files",
@@ -730,13 +791,18 @@ struct GraphCanvas: View {
         }
         .frame(width: 22, height: 22)
         .contentShape(Rectangle())
-        .modifier(HoverCursor(cursor: .crosshair))
+        .onHover { inside in
+            if inside { portHover.insert(s) } else { portHover.remove(s) }
+        }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+                .updating($portDragging) { _, on, _ in on = true }
                 .onChanged { v in
+                    // Escape cancelled this arrow; ignore the rest of the drag.
+                    guard !linkCancelled else { return }
                     if linkFrom == nil {
                         linkFrom = s
-                        focused = true
+                        takeFocus()
                     }
                     linkTo = v.location
                     // Pointing at You shows why the arrow cannot go there.
@@ -748,8 +814,12 @@ struct GraphCanvas: View {
                     }
                 }
                 .onEnded { v in
-                    defer { linkFrom = nil }
-                    guard linkFrom == s, let target = g.hit(m.logical(v.location)), target != s else { return }
+                    defer {
+                        linkFrom = nil
+                        linkCancelled = false
+                    }
+                    guard !linkCancelled, linkFrom == s,
+                          let target = g.hit(m.logical(v.location)), target != s else { return }
                     let why = g.connect(s, target)
                     hint = why
                     if why == nil {
@@ -769,9 +839,10 @@ struct GraphCanvas: View {
 
     // MARK: Live state
 
-    /// The status pill under a working block, or "next" under a queued one.
+    /// The status pill under a working block, or "next" under a queued one. PillPlacement
+    /// keeps it inside the canvas (see BoardTransform.pillFrame).
     @ViewBuilder
-    private func pill(_ n: InteractionGraph.Node, _ m: BoardTransform, canvasHeight: CGFloat) -> some View {
+    private func pill(_ n: InteractionGraph.Node, _ m: BoardTransform) -> some View {
         let s = n.who
         if let text = status[s] ?? (queued.contains(s) ? "next" : nil) {
             let working = status[s] != nil
@@ -779,32 +850,32 @@ struct GraphCanvas: View {
             let v = m.view(CGPoint(x: n.x, y: n.y))
             let half = Self.box.height / 2 * m.s
             let gap = 6 * m.s
-            // Below the block, unless that would leave the canvas.
-            let estimate = f * 1.3 + 4 * m.s
-            let below = v.y + half + gap + estimate <= canvasHeight - 2
             let tag = g.editor == s ? max(13, 14 * m.s) / 2 : 0
-            Text(text)
-                .font(.system(size: f))
-                .foregroundStyle(working ? Theme.chalk.opacity(0.9) : Theme.chalk2)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 7 * m.s)
-                .padding(.vertical, 2 * m.s)
-                .background(Capsule().fill(Theme.boardPill))
-                .overlay {
-                    if working {
-                        Capsule().strokeBorder(s.chalk.opacity(0.6), lineWidth: 0.5)
-                    } else {
-                        Capsule().strokeBorder(Theme.chalk.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                    }
-                }
-                .frame(maxWidth: 190 * m.s)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 190 * m.s, height: 0, alignment: below ? .top : .bottom)
-                .position(x: v.x, y: below ? v.y + half + gap : v.y - half - tag - gap)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            PillPlacement(centerX: v.x, below: v.y + half + gap, above: v.y - half - tag - gap,
+                          maxWidth: 190 * m.s) {
+                pillBody(text, s, working: working, font: f, m)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
+    }
+
+    private func pillBody(_ text: String, _ s: Speaker, working: Bool, font f: CGFloat, _ m: BoardTransform) -> some View {
+        Text(text)
+            .font(.system(size: f))
+            .foregroundStyle(working ? Theme.chalk.opacity(0.9) : Theme.chalk2)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 7 * m.s)
+            .padding(.vertical, 2 * m.s)
+            .background(Capsule().fill(Theme.boardPill))
+            .overlay {
+                if working {
+                    Capsule().strokeBorder(s.chalk.opacity(0.6), lineWidth: 0.5)
+                } else {
+                    Capsule().strokeBorder(Theme.chalk.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                }
+            }
     }
 
     /// The arrow being drawn and the ring on the block under the pointer.
@@ -829,18 +900,26 @@ struct GraphCanvas: View {
     }
 }
 
-/// Pushes a cursor while the pointer is over the view; the Bool keeps push and pop paired.
-private struct HoverCursor: ViewModifier {
-    let cursor: NSCursor
-    @State private var pushed = false
+/// Lays out one status pill over the whole canvas: it measures the pill at no more than
+/// `maxWidth` and places it with BoardTransform.pillFrame, so the pill stays centred under its
+/// block when it can and never leaves the canvas.
+private struct PillPlacement: Layout {
+    let centerX: CGFloat    // the block's centre, view x
+    let below: CGFloat      // top of the pill when it goes under the block
+    let above: CGFloat      // bottom of the pill when it goes over the block
+    let maxWidth: CGFloat
 
-    func body(content: Content) -> some View {
-        content
-            .onHover { inside in
-                if inside, !pushed { cursor.push(); pushed = true }
-                else if !inside, pushed { NSCursor.pop(); pushed = false }
-            }
-            .onDisappear { if pushed { NSCursor.pop(); pushed = false } }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let pill = subviews.first else { return }
+        let w = max(0, min(maxWidth, bounds.width - 2 * BoardTransform.pillMargin))
+        let size = pill.sizeThatFits(ProposedViewSize(width: w, height: nil))
+        let r = BoardTransform.pillFrame(size: size, centerX: centerX, below: below, above: above, canvas: bounds.size)
+        pill.place(at: CGPoint(x: bounds.minX + r.minX, y: bounds.minY + r.minY), anchor: .topLeading,
+                   proposal: ProposedViewSize(width: r.width, height: r.height))
     }
 }
 

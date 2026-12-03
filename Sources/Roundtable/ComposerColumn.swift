@@ -8,7 +8,6 @@ struct ComposerColumn: View {
     @EnvironmentObject var o: Orchestrator
     @EnvironmentObject var ws: WindowState
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
-    @FocusState private var fieldFocused: Bool
 
     private var mode: TurnMode { TurnMode(rawValue: modeRaw) ?? .discuss }
     private var hasRepo: Bool { o.repo != nil }
@@ -38,8 +37,6 @@ struct ComposerColumn: View {
         }
         .background(Theme.composerBG)
         .disabled(!hasRepo)
-        .onChange(of: fieldFocused) { _, focused in ws.fieldFocused = focused }
-        .onChange(of: ws.focusRequest) { _, _ in fieldFocused = true }
         .onDisappear { ws.fieldFocused = false }
     }
 
@@ -107,10 +104,10 @@ struct ComposerColumn: View {
         FlowLayout(spacing: 6) {
             ForEach(mentionChips, id: \.tag) { chip in
                 Button {
-                    // macOS 14's TextEditor has no cursor API, so a chip appends to the draft.
+                    // A chip appends to the draft; the field puts the cursor after it.
                     let d = ws.draft
                     ws.draft = d + (d.isEmpty || d.hasSuffix(" ") || d.hasSuffix("\n") ? "" : " ") + chip.tag + " "
-                    fieldFocused = true
+                    ws.focusRequest += 1
                 } label: {
                     MentionChip(tag: chip.tag, who: chip.who)
                 }
@@ -123,30 +120,23 @@ struct ComposerColumn: View {
 
     private var field: some View {
         ZStack(alignment: .topLeading) {
-            TextEditor(text: $ws.draft)
-                .font(.system(size: 13.5))
-                .lineSpacing(3)
-                .foregroundStyle(Theme.ink1)
-                .scrollContentBackground(.hidden)
-                .padding(10)
-                .focusEffectDisabled()
-                .focused($fieldFocused)
-                .accessibilityLabel("Message")
+            MessageField(text: $ws.draft, focused: $ws.fieldFocused, focusRequest: ws.focusRequest)
             if ws.draft.isEmpty {
-                // The text view indents its text by its 5 pt line fragment padding.
+                // Inset by the same amounts as the typed text: the container inset, plus the
+                // line fragment padding at each side.
                 Text(hasRepo ? "Write to the group. @Name addresses one model." : "Open a paper to start a discussion.")
-                    .font(.system(size: 13.5))
+                    .font(.system(size: MessageField.fontSize))
+                    .lineSpacing(MessageField.lineSpacing)
                     .foregroundStyle(Theme.ink3)
-                    .padding(.leading, 15)
-                    .padding(.trailing, 10)
-                    .padding(.top, 10)
+                    .padding(.horizontal, MessageField.inset + MessageField.linePadding)
+                    .padding(.top, MessageField.inset)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fieldBG))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(fieldFocused ? Theme.fieldFocus : Theme.fieldBorder, lineWidth: fieldFocused ? 1.5 : 0.5))
+            .strokeBorder(ws.fieldFocused ? Theme.fieldFocus : Theme.fieldBorder, lineWidth: ws.fieldFocused ? 1.5 : 0.5))
         .frame(minHeight: 160, maxHeight: .infinity)
         .layoutPriority(1)
     }
@@ -191,7 +181,7 @@ struct ComposerColumn: View {
     @ViewBuilder
     private var actions: some View {
         if o.running {
-            Button { o.stop() } label: {
+            Button { ComposerActions.stop(o) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "stop.fill").font(.system(size: 11))
                     Text("Stop")
@@ -215,7 +205,7 @@ struct ComposerColumn: View {
                 .buttonStyle(PrimaryButtonStyle(height: 32))
                 .disabled(!ComposerActions.canSend(o, ws))
 
-                Button { o.continueDiscussion() } label: {
+                Button { ComposerActions.continueDiscussion(o) } label: {
                     HStack {
                         Text("Continue")
                         Spacer(minLength: 8)
@@ -247,6 +237,18 @@ enum ComposerActions {
         ws.draft = ""
     }
 
+    /// Continue needs a discussion to continue and no run going.
+    @MainActor static func continueDiscussion(_ o: Orchestrator) {
+        guard !o.messages.isEmpty, !o.running else { return }
+        o.continueDiscussion()
+    }
+
+    /// Stop acts only while a run is going.
+    @MainActor static func stop(_ o: Orchestrator) {
+        guard o.running else { return }
+        o.stop()
+    }
+
     /// Who gets the draft, by the same rule as Orchestrator.send: the models @mentioned in it
     /// that are connected to You, otherwise (no mention, @all, @everyone, or only models
     /// outside the graph's reach) every model connected to You.
@@ -274,6 +276,205 @@ enum ComposerActions {
             out += name
         }
         return out
+    }
+}
+
+// MARK: - Message field
+
+/// The message field: an NSTextView in a scroll view. SwiftUI's TextEditor follows the
+/// system's smart quotes, smart dashes and text replacements, which rewrite typed LaTeX
+/// (`$f'(x)$`, `--`); this field turns those off, with spelling correction and data
+/// detection, so the draft is exactly what was typed.
+private struct MessageField: NSViewRepresentable {
+    @Binding var text: String
+    /// Mirrors whether the text view is its window's first responder.
+    @Binding var focused: Bool
+    /// The field takes focus each time this changes (ws.focusRequest).
+    var focusRequest: Int
+
+    static let fontSize: CGFloat = 13.5
+    static let lineSpacing: CGFloat = 3
+    /// From the field's edges to the text container.
+    static let inset: CGFloat = 10
+    /// The text container's line fragment padding, at each side of every line.
+    static let linePadding: CGFloat = 5
+
+    /// SF Pro 13.5 in ink1 with 3 pt line spacing.
+    @MainActor static var attributes: [NSAttributedString.Key: Any] {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = lineSpacing
+        return [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor(Theme.ink1), .paragraphStyle: para]
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = FieldScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        // Keep the scroller clear of the field's rounded corners.
+        scroll.scrollerInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        scroll.focusRingType = .none
+
+        let tv = FieldTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.allowsUndo = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isAutomaticDataDetectionEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.smartInsertDeleteEnabled = false   // no spaces added or removed around pasted text
+        tv.drawsBackground = false
+        tv.focusRingType = .none
+        let attrs = MessageField.attributes
+        tv.font = attrs[.font] as? NSFont
+        tv.textColor = attrs[.foregroundColor] as? NSColor
+        tv.insertionPointColor = NSColor(Theme.ink1)
+        tv.defaultParagraphStyle = attrs[.paragraphStyle] as? NSParagraphStyle
+        tv.typingAttributes = attrs
+        tv.textContainerInset = NSSize(width: MessageField.inset, height: MessageField.inset)
+        tv.textContainer?.lineFragmentPadding = MessageField.linePadding
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.minSize = NSSize(width: 0, height: scroll.contentSize.height)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        tv.setAccessibilityLabel("Message")
+        tv.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attrs))
+        tv.delegate = context.coordinator
+        tv.textStorage?.delegate = context.coordinator
+        let c = context.coordinator
+        tv.onFocusChange = { [weak c] in c?.focusChanged() }
+        c.textView = tv
+        scroll.documentView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        guard let tv = scroll.documentView as? FieldTextView else { return }
+        let enabled = context.environment.isEnabled
+        if tv.isEditable != enabled {
+            tv.isEditable = enabled
+            tv.isSelectable = enabled
+        }
+        // The draft changed elsewhere (Send cleared it, a chip appended to it).
+        if tv.string != text { c.apply(text, to: tv) }
+        if focusRequest != c.lastFocusRequest {
+            c.lastFocusRequest = focusRequest
+            DispatchQueue.main.async { [weak tv] in
+                guard let tv, let w = tv.window else { return }
+                w.makeFirstResponder(tv)
+            }
+        }
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        (scroll.documentView as? FieldTextView)?.onFocusChange = nil
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
+        var parent: MessageField
+        var lastFocusRequest: Int
+        weak var textView: FieldTextView?
+        /// The field's own undo history, so that it can be cleared when the draft changes
+        /// from outside without touching the window's other undo actions.
+        private let undo = UndoManager()
+        /// True while a draft set from outside is written into the text view, so that the
+        /// edit is not written back to the binding.
+        private var applying = false
+
+        init(_ parent: MessageField) {
+            self.parent = parent
+            self.lastFocusRequest = parent.focusRequest
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+        /// Every change to the characters (typing, paste, drop, undo and redo) updates the
+        /// draft. The storage is watched because undo posted no text-did-change notification
+        /// in an offscreen test.
+        nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                                     range editedRange: NSRange, changeInLength delta: Int) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            MainActor.assumeIsolated {
+                guard !applying else { return }
+                parent.text = textStorage.string
+            }
+        }
+
+        /// Called when the text view gains or loses first responder or changes window. The
+        /// binding is written on the next turn of the run loop, so that a focus change made
+        /// during a view update does not publish from inside it.
+        func focusChanged() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let tv = self.textView
+                let f = tv?.window != nil && tv?.window?.firstResponder === tv
+                if self.parent.focused != f { self.parent.focused = f }
+            }
+        }
+
+        /// Writes a draft set from outside into the text view and puts the cursor at its end.
+        /// The field's undo history is cleared, because its entries refer to ranges in the
+        /// old text.
+        func apply(_ new: String, to tv: NSTextView) {
+            guard let storage = tv.textStorage else { return }
+            applying = true
+            defer { applying = false }
+            if tv.hasMarkedText() { tv.unmarkText() }
+            tv.breakUndoCoalescing()
+            storage.setAttributedString(NSAttributedString(string: new, attributes: MessageField.attributes))
+            undo.removeAllActions()
+            let end = NSRange(location: (new as NSString).length, length: 0)
+            tv.setSelectedRange(end)
+            tv.scrollRangeToVisible(end)
+        }
+    }
+}
+
+/// Reports first-responder changes to the coordinator.
+private final class FieldTextView: NSTextView {
+    var onFocusChange: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?() }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?() }
+        return ok
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onFocusChange?()
+    }
+}
+
+/// Keeps the text view at least as tall as the visible area, so a click anywhere in the
+/// field (also below the last line) places the cursor.
+private final class FieldScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let tv = documentView as? NSTextView else { return }
+        let h = contentSize.height
+        if tv.minSize.height != h {
+            tv.minSize = NSSize(width: 0, height: h)
+            tv.sizeToFit()
+        }
     }
 }
 

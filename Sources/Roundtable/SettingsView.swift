@@ -132,12 +132,17 @@ struct SettingsView: View {
 
             Form {
                 // "serif" = New York (default), "sans" = SF Pro; read by MessageBody.
-                Picker("Message text", selection: $messageFont) {
-                    Text("New York").tag("serif")
-                    Text("SF Pro").tag("sans")
+                // LabeledContent keeps the row full width, so the control sits at the trailing
+                // edge like the toggle below; the picker keeps its own label for VoiceOver.
+                LabeledContent("Message text") {
+                    Picker("Message text", selection: $messageFont) {
+                        Text("New York").tag("serif")
+                        Text("SF Pro").tag("sans")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .fixedSize()
                 Toggle("Dim earlier messages", isOn: $dimEarlier)
             }
             .formStyle(.grouped)

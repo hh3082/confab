@@ -43,12 +43,29 @@ extension BoardTransform {
     }
 }
 
-// MARK: Arrow picking
-
-/// What InteractionGraph.geometry(_:) returns, in logical units.
-typealias ArrowGeometry = (start: CGPoint, control: CGPoint, end: CGPoint, left: CGPoint, right: CGPoint)
+// MARK: Status pill
 
 extension BoardTransform {
+    /// How far a status pill stays inside the canvas edges.
+    static let pillMargin: CGFloat = 2
+
+    /// Where a status pill of `size` goes (view points) for a block centred at x = `centerX`:
+    /// its top at `below` under the block, or its bottom at `above` over the block when the
+    /// pill would leave the bottom of the canvas. It is centred on the block unless that
+    /// would cross the left or right edge, in which case it is moved in to `pillMargin`.
+    static func pillFrame(size: CGSize, centerX: CGFloat, below: CGFloat, above: CGFloat, canvas: CGSize) -> CGRect {
+        let x = min(max(centerX - size.width / 2, pillMargin), canvas.width - pillMargin - size.width)
+        let fits = below + size.height <= canvas.height - pillMargin
+        return CGRect(x: x, y: fits ? below : above - size.height, width: size.width, height: size.height)
+    }
+}
+
+// MARK: Arrow picking
+
+extension BoardTransform {
+    /// What InteractionGraph.geometry(_:) returns, in logical units.
+    typealias ArrowGeometry = (start: CGPoint, control: CGPoint, end: CGPoint, left: CGPoint, right: CGPoint)
+
     /// Points along an arrow's quadratic curve, mapped to view points.
     func samples(_ geo: ArrowGeometry, count: Int = 24) -> [CGPoint] {
         (0..<count).map { (i: Int) -> CGPoint in
@@ -92,8 +109,8 @@ extension BoardTransform {
 
 extension BoardTransform {
     /// Headless check: round trips, hit tests and arrow picking at the extreme and middle
-    /// scales, plus the column's height rule. Returns failure descriptions (empty when
-    /// everything passes).
+    /// scales, plus the column's height rule and the status pill placement. Returns failure
+    /// descriptions (empty when everything passes).
     static func selfCheck(_ g: InteractionGraph) -> [String] {
         var fails: [String] = []
         // Board sizes that give s = 0.6 (clamped), 1 and 2.2 (clamped).
@@ -133,6 +150,44 @@ extension BoardTransform {
             fails.append("short pane: canvas height \(shortH) ignores the details minimum")
         }
         if canvasHeight(width: 360, paneHeight: 300) != canvasMinHeight { fails.append("canvas floor") }
+        fails += pillCheck()
+        return fails
+    }
+
+    /// Status pills: at every column width and for blocks at the clamped extremes of the
+    /// logical rect, a full-width pill and a short one stay inside the canvas, a short pill
+    /// under a block away from the edges is centred on it, and a pill goes under its block
+    /// whenever it fits there.
+    private static func pillCheck() -> [String] {
+        var fails: [String] = []
+        let box = InteractionGraph.box
+        let lo = InteractionGraph.clamp(.zero)
+        let hi = InteractionGraph.clamp(CGPoint(x: logicalSize.width, y: logicalSize.height))
+        for w in [CGFloat(360), 440, 700, 1100] {
+            let canvas = CGSize(width: w, height: canvasHeight(width: w, paneHeight: 2000))
+            let m = BoardTransform(size: canvas, inset: inset)
+            let h = 16 * m.s
+            let sizes = [CGSize(width: min(190 * m.s, w - 2 * pillMargin), height: h), CGSize(width: 40, height: h)]
+            for x in [lo.x, logicalSize.width / 2, hi.x] {
+                for y in [lo.y, logicalSize.height / 2, hi.y] {
+                    let v = m.view(CGPoint(x: x, y: y))
+                    let below = v.y + box.height / 2 * m.s + 6 * m.s
+                    let above = v.y - box.height / 2 * m.s - 6 * m.s
+                    for size in sizes {
+                        let r = pillFrame(size: size, centerX: v.x, below: below, above: above, canvas: canvas)
+                        let at = "column \(w), block (\(x), \(y)), pill \(size.width)"
+                        if r.minX < pillMargin - 1e-9 || r.maxX > w - pillMargin + 1e-9 || r.minY < 0 || r.maxY > canvas.height - pillMargin + 1e-9 {
+                            fails.append("\(at): pill \(r) leaves the \(w)x\(canvas.height) canvas")
+                        }
+                        let fitsBelow = below + size.height <= canvas.height - pillMargin
+                        if fitsBelow && abs(r.minY - below) > 1e-9 { fails.append("\(at): pill not under the block") }
+                        if size.width == 40 && x == logicalSize.width / 2 && abs(r.midX - v.x) > 1e-9 {
+                            fails.append("\(at): short pill not centred on the block")
+                        }
+                    }
+                }
+            }
+        }
         return fails
     }
 

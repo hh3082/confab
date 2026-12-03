@@ -7,19 +7,21 @@ import AppKit
 /// The default menus this app gets (File: New Window ⌘N, Close ⌘W, Close All ⌥⌘W; Edit: ⌘Z,
 /// ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A, Emoji & Symbols, with no Find submenu; Window: ⌘M; a hidden Toggle
 /// Sidebar at ⌥⌘S) take none of the shortcuts below. ⌃⌘S is free because the split view has
-/// no sidebar item and the app adds no SidebarCommands; ⌘- / ⌘0 / ⌘+ are free because there
-/// is no Format > Font menu. "⌘+" matches ⇧⌘= on a US keyboard; plain ⌘= does not reach it.
+/// no sidebar item and the app adds no SidebarCommands; ⌘- / ⌘0 / ⌘= are free because there
+/// is no Format > Font menu. Larger Text is ⌘= (as in most Mac apps), not ⌘+, which would
+/// need ⇧⌘= on a US keyboard.
 ///
-/// Menu item states can lag the app state until a menu is opened, so only the states the
-/// design requires are disabled (Send, Continue, Stop, Jump to Latest), and every action
-/// re-checks its own condition.
+/// No item here is disabled. Menu item states lag the app state until a menu is opened, and
+/// AppKit treats the key equivalent of a disabled item as handled without running it, so a
+/// stale disabled state would swallow ⌘↩, ⌘. or ⌘↓. Each action checks its own condition
+/// instead and does nothing when it does not hold.
 struct AppCommands: Commands {
     @ObservedObject var o: Orchestrator
     @ObservedObject var ws: WindowState
 
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
-    /// 0 means no limit. The default follows Prefs.roundLimit (which falls back to followUps).
-    @AppStorage("roundLimit") private var roundLimit = Prefs.roundLimit ?? 0
+    /// 0 means no limit. The same default as every other @AppStorage("roundLimit").
+    @AppStorage("roundLimit") private var roundLimit = Prefs.roundLimitDefault
     @AppStorage("showGraph") private var showGraph = true
     @AppStorage("dimEarlier") private var dimEarlier = true
     /// Message text size in points, 12-18. Kept integral so it reads the same as an Int.
@@ -35,15 +37,13 @@ struct AppCommands: Commands {
         }
 
         CommandMenu("Message") {
+            // Send needs a non-blank draft, an open paper and no run (ComposerActions.send checks).
             Button("Send") { ComposerActions.send(o, ws, mode: TurnMode(rawValue: modeRaw) ?? .discuss) }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!ComposerActions.canSend(o, ws))
-            Button("Continue") { o.continueDiscussion() }
+            Button("Continue") { ComposerActions.continueDiscussion(o) }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .disabled(o.messages.isEmpty || o.running)
-            Button("Stop") { o.stop() }
+            Button("Stop") { ComposerActions.stop(o) }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!o.running)
             Divider()
             Toggle("Discuss", isOn: modeBinding(.discuss))
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -52,17 +52,8 @@ struct AppCommands: Commands {
             Divider()
             Button("Focus Message Field") { ws.focusRequest += 1 }
                 .keyboardShortcut("l")
-            // Disabled while the field has focus, so that ⌘↓ still moves the cursor there. If
-            // the item fires anyway (its state lags focus), it does what ⌘↓ does in the field.
-            Button("Jump to Latest") {
-                if ws.fieldFocused {
-                    NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: nil, from: nil)
-                } else {
-                    ws.jumpRequest += 1
-                }
-            }
-            .keyboardShortcut(.downArrow, modifiers: .command)
-            .disabled(ws.fieldFocused)
+            Button("Jump to Latest") { AppCommands.jumpToLatest(ws, firstResponder: NSApp.keyWindow?.firstResponder) }
+                .keyboardShortcut(.downArrow, modifiers: .command)
         }
 
         CommandMenu("Graph") {
@@ -100,11 +91,24 @@ struct AppCommands: Commands {
             Button("Default Text Size") { textSize = AppCommands.defaultTextSize }
                 .keyboardShortcut("0")
             Button("Larger Text") { textSize = clampedSize(textSize + 1) }
-                .keyboardShortcut("+")
+                .keyboardShortcut("=")
             Divider()
             Button("Reset Column Widths") {
                 NotificationCenter.default.post(name: .roundtableResetColumns, object: nil)
             }
+        }
+    }
+
+    /// ⌘↓. The menu sees the key before the focused view does, so when an editable text view
+    /// has focus (the message field, or a field in Settings) the item does what ⌘↓ does there:
+    /// it moves the cursor to the end of the text. Otherwise, also while text selected in the
+    /// transcript holds focus (a read-only field editor), the transcript scrolls to the latest
+    /// message.
+    @MainActor static func jumpToLatest(_ ws: WindowState, firstResponder: NSResponder?) {
+        if let tv = firstResponder as? NSTextView, tv.isEditable {
+            tv.moveToEndOfDocument(nil)
+        } else {
+            ws.jumpRequest += 1
         }
     }
 
