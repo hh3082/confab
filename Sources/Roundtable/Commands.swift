@@ -23,7 +23,8 @@ struct AppCommands: Commands {
     @FocusedObject private var ws: WindowState?
     @Environment(\.openWindow) private var openWindow
 
-    @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
+    /// Changes when the recent-projects list changes, so the Open Recent menu is rebuilt.
+    @AppStorage("recentProjectsStamp") private var recentStamp = 0
     /// 0 means no limit. The same default as every other @AppStorage("roundLimit").
     @AppStorage("roundLimit") private var roundLimit = Prefs.roundLimitDefault
     @AppStorage("showGraph") private var showGraph = true
@@ -39,6 +40,7 @@ struct AppCommands: Commands {
             Button("Open Paper…") { openPaper() }
                 .keyboardShortcut("o")
             Menu("Open Recent") {
+                let _ = recentStamp
                 let recent = Prefs.recentProjects
                 ForEach(recent, id: \.self) { p in
                     Button(AppCommands.recentLabel(p, among: recent)) { openProject(URL(fileURLWithPath: p)) }
@@ -51,7 +53,7 @@ struct AppCommands: Commands {
         CommandMenu("Message") {
             // Send needs a non-blank draft, an open paper and no run (ComposerActions.send checks).
             Button("Send") {
-                if let o, let ws { ComposerActions.send(o, ws, mode: TurnMode(rawValue: modeRaw) ?? .discuss) }
+                if let o, let ws { ComposerActions.send(o, ws, mode: ws.mode) }
             }
                 .keyboardShortcut(.return, modifiers: .command)
             Button("Continue") { if let o { ComposerActions.continueDiscussion(o) } }
@@ -66,9 +68,7 @@ struct AppCommands: Commands {
             Divider()
             Button("Focus Message Field") { ws?.focusRequest += 1 }
                 .keyboardShortcut("l")
-            Button("Jump to Latest") {
-                if let ws { AppCommands.jumpToLatest(ws, firstResponder: NSApp.keyWindow?.firstResponder) }
-            }
+            Button("Jump to Latest") { AppCommands.jumpToLatest(ws, firstResponder: NSApp.keyWindow?.firstResponder) }
                 .keyboardShortcut(.downArrow, modifiers: .command)
         }
 
@@ -113,7 +113,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("=")
             Divider()
             Button("Reset Column Widths") {
-                NotificationCenter.default.post(name: .roundtableResetColumns, object: nil)
+                NotificationCenter.default.post(name: .roundtableResetColumns, object: NSApp.keyWindow)
             }
         }
     }
@@ -123,19 +123,19 @@ struct AppCommands: Commands {
     /// it moves the cursor to the end of the text. Otherwise, also while text selected in the
     /// transcript holds focus (a read-only field editor), the transcript scrolls to the latest
     /// message.
-    @MainActor static func jumpToLatest(_ ws: WindowState, firstResponder: NSResponder?) {
+    @MainActor static func jumpToLatest(_ ws: WindowState?, firstResponder: NSResponder?) {
         // ⌘↓ typed in a text field moves its cursor, as it would without the menu item; the
         // item chosen with the mouse scrolls the transcript.
         if let tv = firstResponder as? NSTextView, tv.isEditable, NSApp.currentEvent?.type == .keyDown {
             tv.moveToEndOfDocument(nil)
         } else {
-            ws.jumpRequest += 1
+            ws?.jumpRequest += 1
         }
     }
 
     /// Checked when the composer is in `m`; choosing the checked item does nothing.
     private func modeBinding(_ m: TurnMode) -> Binding<Bool> {
-        Binding(get: { modeRaw == m.rawValue }, set: { on in if on { modeRaw = m.rawValue } })
+        Binding(get: { ws?.mode == m }, set: { on in if on { ws?.mode = m } })
     }
 
     /// Checked when the graph matches `p`. The `if on` guard keeps a click on the checked item

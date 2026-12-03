@@ -24,10 +24,20 @@ struct ProjectWindow: View {
             .focusedSceneObject(ws)
             .background(WindowConfigurator(running: o.running))
             .onAppear {
-                o.requestOpen = { url in open(url) }
+                // The closure holds the orchestrator weakly: the orchestrator owns it.
+                let binding = $path, open = openWindow
+                o.requestOpen = { [weak o] url in
+                    ProjectWindow.route(url, from: o, path: binding, openWindow: open)
+                }
+                if let p = path, !FileManager.default.fileExists(atPath: p) {
+                    // Restored for a folder that is gone: become an empty window.
+                    path = nil
+                    o.banner = "\((p as NSString).abbreviatingWithTildeInPath) no longer exists. Open another paper."
+                }
                 if !ProjectWindow.launched {
                     ProjectWindow.launched = true
-                    if path == nil, let last = Prefs.lastProject, FileManager.default.fileExists(atPath: last) {
+                    if path == nil, let last = Prefs.lastProject, FileManager.default.fileExists(atPath: last),
+                       Orchestrator.showing(last) == nil {
                         path = last
                     }
                 }
@@ -40,17 +50,35 @@ struct ProjectWindow: View {
             .onDisappear { o.shutdown() }
     }
 
-    /// An empty window opens the project in place; otherwise it opens in a new tab (or brings
-    /// forward the window that already shows it).
-    private func open(_ url: URL) {
-        if o.repo == nil && path == nil { path = url.path } else { openWindow(value: url.path) }
+    /// Where a project opens. If a window already shows it, that window comes forward (one
+    /// project, one window: two windows on one folder would undo each other's edits). If its
+    /// window was closed but its last turn is still finishing, it is not reopened yet. Otherwise
+    /// an empty window opens it in place, and a window with a project opens it in a new tab.
+    @MainActor static func route(_ url: URL, from o: Orchestrator?, path: Binding<String?>, openWindow: OpenWindowAction) {
+        if let other = Orchestrator.showing(url.path), other !== o {
+            if other.windowClosed {
+                o?.banner = "\(url.lastPathComponent) is still finishing its last turn. Open it again in a moment."
+            } else if let p = other.repo?.path {
+                openWindow(value: p)   // brings that window forward
+            }
+            return
+        }
+        if o?.repo == nil {
+            path.wrappedValue = url.path
+        } else {
+            WindowConfigurator.joinNextAsTab = true
+            openWindow(value: url.path)
+        }
     }
 }
 
-/// Puts the project windows in one tab group and marks a running project's tab with a dot.
+/// Puts project windows opened from the app in the front window's tab group, and marks a
+/// running project's tab with a dot. Windows macOS restores keep the arrangement they had.
 struct WindowConfigurator: NSViewRepresentable {
     var running: Bool
     static let tabGroup = "RoundtableProjects"
+    /// Set just before the app opens a project window; the next new window joins a tab group.
+    static var joinNextAsTab = false
 
     final class Coordinator { var placed = false }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -73,12 +101,17 @@ struct WindowConfigurator: NSViewRepresentable {
             c.placed = true
             w.tabbingIdentifier = Self.tabGroup
             w.tabbingMode = .preferred
-            // The window is already on screen by now, so AppKit's own tabbing has passed: join
-            // the tab group of an existing project window explicitly.
-            if let host = NSApp.windows.first(where: { $0 !== w && $0.isVisible && $0.tabbingIdentifier == Self.tabGroup }),
-               !(host.tabbedWindows ?? []).contains(w) {
-                host.addTabbedWindow(w, ordered: .above)
-                w.makeKeyAndOrderFront(nil)
+            if Self.joinNextAsTab {
+                Self.joinNextAsTab = false
+                // The window is already on screen, so AppKit's own tabbing has passed: join the
+                // window the user was looking at.
+                let ok: (NSWindow) -> Bool = { $0 !== w && ($0.isVisible || $0.isMiniaturized) && $0.tabbingIdentifier == Self.tabGroup }
+                let host = [NSApp.mainWindow, NSApp.keyWindow].compactMap { $0 }.first(where: ok)
+                    ?? NSApp.orderedWindows.first(where: ok)
+                if let host, !(host.tabbedWindows ?? []).contains(w) {
+                    host.addTabbedWindow(w, ordered: .above)
+                    w.makeKeyAndOrderFront(nil)
+                }
             }
         }
         if running {

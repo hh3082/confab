@@ -53,6 +53,10 @@ final class WindowState: ObservableObject {
     @Published var focusRequest = 0
     /// Incremented to ask the transcript to scroll to the latest message (⌘↓).
     @Published var jumpRequest = 0
+    /// Discuss or Edit for this window. A new window starts with the mode chosen last.
+    @Published var mode: TurnMode = TurnMode(rawValue: UserDefaults.standard.string(forKey: "composerMode") ?? "") ?? .discuss {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "composerMode") }
+    }
 }
 
 extension Notification.Name {

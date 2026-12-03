@@ -89,7 +89,9 @@ enum Main {
                     exit(0)
                 }
                 if args.contains("--plan") {
-                    print(o.graph.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
+                    // The project's own graph unless --graph overrides it.
+                    let g = graphArg == nil ? InteractionGraph.load(for: repo) : o.graph
+                    print(g.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
                     exit(0)
                 }
                 let override = o.graph

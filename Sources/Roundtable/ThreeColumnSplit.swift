@@ -33,8 +33,10 @@ final class RoundtableSplitController: NSSplitViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         if observer == nil {
-            observer = NotificationCenter.default.addObserver(forName: .roundtableResetColumns, object: nil, queue: .main) { [weak self] _ in
-                self?.reset()
+            // Only the window the command was given in (the notification carries it).
+            observer = NotificationCenter.default.addObserver(forName: .roundtableResetColumns, object: nil, queue: .main) { [weak self] note in
+                guard let self, let w = note.object as? NSWindow, w === self.view.window else { return }
+                self.reset()
             }
         }
     }

@@ -19,13 +19,15 @@ enum ProjectScan {
 
     /// Every document in the folder, sorted by path.
     static func documents(in repo: URL) -> [PaperDocument] {
-        Workspace.files(repo)
+        let all = Workspace.files(repo)
+        let known = Set(all)
+        return all
             .filter { $0.lowercased().hasSuffix(".tex") }
             .filter { rel in
                 guard let s = try? String(contentsOf: repo.appendingPathComponent(rel), encoding: .utf8) else { return false }
                 return stripComments(s).contains("\\documentclass")
             }
-            .map { PaperDocument(path: $0, uses: dependencies(of: $0, in: repo)) }
+            .map { PaperDocument(path: $0, uses: dependencies(of: $0, in: repo, known: known)) }
     }
 
     /// Text with LaTeX comments removed (a % not preceded by a backslash ends the line).
@@ -56,11 +58,11 @@ enum ProjectScan {
     /// Files `rel` pulls in, recursively, relative to the project folder. A name is resolved
     /// against the including file's folder and against the project folder (latexmk runs in the
     /// project folder), with the usual default extensions; only files that exist are listed.
-    static func dependencies(of rel: String, in repo: URL) -> [String] {
+    static func dependencies(of rel: String, in repo: URL, known: Set<String>? = nil) -> [String] {
         var seen: Set<String> = [rel]
         var out: [String] = []
         var stack = [rel]
-        let known = Set(Workspace.files(repo))
+        let known = known ?? Set(Workspace.files(repo))
         while let cur = stack.popLast(), seen.count < 2000 {
             guard let raw = try? String(contentsOf: repo.appendingPathComponent(cur), encoding: .utf8) else { continue }
             let text = stripComments(raw)
@@ -128,10 +130,12 @@ enum ProjectScan {
     /// (the scan can miss files pulled in by custom macros), every checked document compiles.
     static func toCompile(changed: [String], documents: [PaperDocument], checked: Set<String>)
         -> (compile: [String], skipped: [String], fallback: Bool) {
-        let sources = changed.filter { sourceExts.contains(($0 as NSString).pathExtension.lowercased()) }
+        // A changed file counts when a document uses it (whatever its type, e.g. .pgf or .txt
+        // pulled in with \input) or when its type can change a compiled document.
+        let covered = Set(documents.flatMap(\.files))
+        let sources = changed.filter { sourceExts.contains(($0 as NSString).pathExtension.lowercased()) || covered.contains($0) }
         guard !sources.isEmpty else { return ([], [], false) }
         let touched = documents.filter { !$0.files.isDisjoint(with: sources) }.map(\.path)
-        let covered = Set(documents.flatMap(\.files))
         let orphan = sources.contains { !covered.contains($0) && !$0.lowercased().hasSuffix(".pdf") }
         if orphan {
             return (documents.map(\.path).filter { checked.contains($0) }, [], true)
@@ -149,6 +153,7 @@ enum ProjectScan {
             "main.tex": "\\documentclass{article}\n\\usepackage{macros}\n\\input{sections/intro}\n% \\input{sections/old}\n\\include{sections/method}\n\\includegraphics[width=3in]{figs/plot}\n\\bibliography{refs,extra}\n",
             "supplement.tex": "\\documentclass{article}\n\\input{sections/method.tex}\n\\import{appendix/}{proofs}\n\\addbibresource{refs.bib}\n",
             "letter.tex": "\\documentclass{letter}\nNo inputs. 50\\% done.\n",
+            "talk/slides.tex": "\\documentclass{beamer}\n\\input{../letter-figs/loss.pgf}\n",
             "notes.tex": "Not a document: no documentclass here.\n",
             "macros.sty": "\\RequirePackage{amsmath}\n",
             "sections/intro.tex": "Intro \\input{sections/sub}\n",
@@ -162,6 +167,7 @@ enum ProjectScan {
             "extra.bib": "@article{b,}\n",
             "readme.md": "Notes.\n",
             "orphan.tex": "A file no document uses.\n",
+            "letter-figs/loss.pgf": "\\begin{pgfpicture}\\end{pgfpicture}\n",
         ]
         do {
             for (rel, text) in files {
@@ -173,7 +179,12 @@ enum ProjectScan {
         var fails: [String] = []
         let docs = documents(in: root)
         let paths = docs.map(\.path)
-        if paths != ["letter.tex", "main.tex", "supplement.tex"] { fails.append("documents found: \(paths)") }
+        if paths != ["letter.tex", "main.tex", "supplement.tex", "talk/slides.tex"] { fails.append("documents found: \(paths)") }
+        if docs.first(where: { $0.path == "talk/slides.tex" })?.uses != ["letter-figs/loss.pgf"] {
+            fails.append("talk/slides.tex uses \(docs.first(where: { $0.path == "talk/slides.tex" })?.uses ?? [])")
+        }
+        let pgf = toCompile(changed: ["letter-figs/loss.pgf"], documents: docs, checked: ["talk/slides.tex"])
+        if pgf.compile != ["talk/slides.tex"] { fails.append("traced .pgf input -> \(pgf)") }
         let main = docs.first { $0.path == "main.tex" }?.uses ?? []
         let wantMain = ["extra.bib", "figs/plot.pdf", "macros.sty", "refs.bib", "sections/intro.tex",
                         "sections/method.tex", "sections/sub.tex", "shared/defs.tex"]
@@ -209,11 +220,16 @@ extension Prefs {
         (d.stringArray(forKey: "recentProjects") ?? []).filter { FileManager.default.fileExists(atPath: $0) }
     }
     static func noteRecent(_ path: String) {
-        var r = (d.stringArray(forKey: "recentProjects") ?? []).filter { $0 != path }
+        var r = (d.stringArray(forKey: "recentProjects") ?? [])
+            .filter { $0 != path && FileManager.default.fileExists(atPath: $0) }
         r.insert(path, at: 0)
         d.set(Array(r.prefix(10)), forKey: "recentProjects")
+        d.set(d.integer(forKey: "recentProjectsStamp") + 1, forKey: "recentProjectsStamp")
     }
-    static func clearRecent() { d.removeObject(forKey: "recentProjects") }
+    static func clearRecent() {
+        d.removeObject(forKey: "recentProjects")
+        d.set(d.integer(forKey: "recentProjectsStamp") + 1, forKey: "recentProjectsStamp")
+    }
 
     /// Documents that compile after edit turns, per project. Nil until set (the caller then
     /// carries over the old single main file).

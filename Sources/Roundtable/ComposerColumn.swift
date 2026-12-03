@@ -7,9 +7,8 @@ import AppKit
 struct ComposerColumn: View {
     @EnvironmentObject var o: Orchestrator
     @EnvironmentObject var ws: WindowState
-    @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
 
-    private var mode: TurnMode { TurnMode(rawValue: modeRaw) ?? .discuss }
+    private var mode: TurnMode { ws.mode }
     private var hasRepo: Bool { o.repo != nil }
 
     var body: some View {
@@ -20,7 +19,8 @@ struct ComposerColumn: View {
                     .foregroundStyle(Theme.ink1)
                     .opacity(hasRepo ? 1 : 0.5)
                 Spacer(minLength: 8)
-                ModeSwitch(modeRaw: $modeRaw)
+                ModeSwitch(modeRaw: Binding(get: { ws.mode.rawValue },
+                                            set: { ws.mode = TurnMode(rawValue: $0) ?? .discuss }))
                     .opacity(hasRepo ? 1 : 0.5)
             }
             VStack(alignment: .leading, spacing: 10) {
