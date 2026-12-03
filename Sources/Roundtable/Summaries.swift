@@ -54,6 +54,61 @@ struct DirectedLine: Identifiable {
     }
 }
 
+/// A passage of a model's reply about what it did not verify, copied exactly.
+struct UnverifiedLine: Identifiable {
+    var id: String { "\(message.id)-\(index)" }
+    var message: ChatMessage
+    var index: Int
+    var text: String
+
+    /// The first line of a block that is about what was not verified (a heading or a lead-in).
+    static let header = try! NSRegularExpression(
+        pattern: #"^[\s#>*_\-\d.)]*(not verified|unverified|what i (actually )?(could|did) not|what i (actually )?read vs\.? (could|did) not|could not verify|not checked|caveats?\b)"#,
+        options: [.caseInsensitive])
+    /// A sentence or list item saying that something was not verified, read, checked, run.
+    static let phrase = try! NSRegularExpression(
+        pattern: #"not verif|unverif|did not (independently )?(re-?derive|verify|check|read|test|run|simulate|confirm|open|reproduce|try)|could not (verify|check|confirm|reproduce|find|read|open)|have not (read|verified|checked|tried|run)|cannot (verify|check|open)|can't (verify|check)|unable to (verify|check)"#,
+        options: [.caseInsensitive])
+
+    static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil
+    }
+
+    /// Exact passages of `m` about what was not verified, skipping text already shown as a
+    /// line addressed to the human.
+    static func lines(in m: ChatMessage, skipping shown: [String]) -> [UnverifiedLine] {
+        guard m.speaker.isAgent, !m.isError else { return [] }
+        let blocks = m.text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var out: [String] = []
+        var i = 0
+        while i < blocks.count {
+            let b = blocks[i]
+            defer { i += 1 }
+            if b.isEmpty || shown.contains(where: { $0.contains(b) }) { continue }
+            let first = b.components(separatedBy: "\n").first ?? b
+            if matches(header, first) {
+                out.append(b)
+                // A heading on its own line: its content is the next block.
+                if !b.contains("\n"), first.trimmingCharacters(in: .whitespaces).hasPrefix("#") || b.hasSuffix(":"), i + 1 < blocks.count {
+                    out.append(blocks[i + 1])
+                    i += 1
+                }
+                continue
+            }
+            for line in b.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard matches(phrase, trimmed) else { continue }
+                if trimmed.hasPrefix("-") || trimmed.hasPrefix("*") || trimmed.hasPrefix("•") || trimmed.first?.isNumber == true {
+                    out.append(trimmed)   // a list item is one unit
+                } else {
+                    out += OnDeviceModel.sentences(trimmed).filter { matches(phrase, $0) }
+                }
+            }
+        }
+        return out.enumerated().map { UnverifiedLine(message: m, index: $0.offset, text: $0.element) }
+    }
+}
+
 struct ReplySummary: Codable, Equatable {
     var text: String
     /// "model" (on-device model) or "first" (first sentences of the reply).
@@ -86,12 +141,17 @@ enum OnDeviceModel {
         #endif
     }
 
+    /// What was not verified is quoted exactly from the reply instead, so the model is asked
+    /// only for the findings (it once reported a settled step as unverified).
     static let instructions = """
     You summarize one message from a discussion between AI co-authors and a human author about a LaTeX mathematics paper. \
-    Write two or three plain sentences in the third person: what the author of the message found or claims, what they checked, \
-    and what they say they did not verify. Keep any LaTeX, file names and line numbers exactly as written. \
+    Write at most three plain sentences in the third person: what the author of the message found or claims, and what they checked. \
+    Do not say what they did not verify or could not check; that is shown separately. \
+    Keep any LaTeX, file names and line numbers exactly as written. \
     Do not add opinions, praise or a preamble, and do not use bullet points.
     """
+    /// Changes when the instructions change, so older cached summaries are made again.
+    static let promptVersion = "v3"
 
     /// A two-to-three-sentence summary. Long messages are summarized in parts first.
     static func summarize(_ text: String, speaker: String) async throws -> String {
@@ -99,13 +159,13 @@ enum OnDeviceModel {
         guard #available(macOS 26.0, *) else { throw SummaryError.unavailable }
         let chunks = chunk(text, limit: 4500)
         if chunks.count == 1 {
-            return try await ask("Message from \(speaker):\n\n\(chunks[0])", maxTokens: 220)
+            return atMostThree(try await ask("Message from \(speaker):\n\n\(chunks[0])", maxTokens: 170))
         }
         var parts: [String] = []
         for (i, c) in chunks.enumerated() {
             parts.append(try await ask("Part \(i + 1) of \(chunks.count) of a message from \(speaker). Summarize this part in one or two sentences.\n\n\(c)", maxTokens: 140))
         }
-        return try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message.\n\n" + parts.joined(separator: "\n"), maxTokens: 220)
+        return atMostThree(try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message.\n\n" + parts.joined(separator: "\n"), maxTokens: 170))
         #else
         throw SummaryError.unavailable
         #endif
@@ -119,6 +179,12 @@ enum OnDeviceModel {
         return r.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     #endif
+
+    /// The first three sentences of the model's answer (it sometimes writes more).
+    static func atMostThree(_ text: String) -> String {
+        let s = sentences(text.replacingOccurrences(of: "\n", with: " "))
+        return s.count > 3 ? s.prefix(3).joined(separator: " ") : text
+    }
 
     /// Splits at paragraph breaks into pieces of at most about `limit` characters.
     static func chunk(_ text: String, limit: Int) -> [String] {
@@ -172,6 +238,28 @@ enum OnDeviceModel {
 }
 
 extension OnDeviceModel {
+    /// The sentences of one line of text, exactly as written (abbreviation-aware).
+    static func sentences(_ t: String) -> [String] {
+        var out: [String] = []
+        var start = t.startIndex
+        var i = t.startIndex
+        while i < t.endIndex {
+            let c = t[i]
+            let next = t.index(after: i)
+            if (c == "." || c == "?" || c == "!") && (next == t.endIndex || t[next] == " ") && !isAbbreviation(t, endingAt: i) {
+                let after = t[next...].drop { $0 == " " }
+                if after.isEmpty || after.first!.isUppercase || "\"“(*@$".contains(after.first!) {
+                    out.append(String(t[start..<next]).trimmingCharacters(in: .whitespaces))
+                    start = after.startIndex
+                }
+            }
+            i = next
+        }
+        let rest = String(t[start...]).trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { out.append(rest) }
+        return out
+    }
+
     /// Abbreviations common in papers, after which a period does not end a sentence.
     static let abbreviations: Set<String> = ["p", "pp", "eq", "eqs", "fig", "figs", "sec", "secs", "thm", "prop", "lem",
                                              "cor", "def", "app", "ch", "cf", "vs", "al", "e.g", "i.e", "etc", "resp", "no", "vol", "ref", "refs"]
@@ -218,7 +306,7 @@ enum SummaryError: Error { case unavailable }
     }
 
     static func key(_ m: ChatMessage) -> String {
-        SHA256.hash(data: Data("\(m.speaker.rawValue)\n\(m.text)".utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data("\(OnDeviceModel.promptVersion)\n\(m.speaker.rawValue)\n\(m.text)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The summary to show: the model's when there is one, else the first sentences.
@@ -284,6 +372,9 @@ struct RoundSummaryCard: View {
 
     var body: some View {
         let directed = round.replies.flatMap { DirectedLine.lines(in: $0, human: human) }
+        let unverified = round.replies.flatMap { m in
+            UnverifiedLine.lines(in: m, skipping: directed.filter { $0.message.id == m.id }.map(\.text))
+        }
         VStack(alignment: .leading, spacing: 12) {
             if !directed.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -296,6 +387,23 @@ struct RoundSummaryCard: View {
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(d.message.speaker.ink)
                                 MessageBody(text: d.text)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            if !unverified.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    label("Not verified")
+                    ForEach(unverified) { u in
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 1).fill(Theme.ink3).frame(width: 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(u.message.name)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(u.message.speaker.ink)
+                                MessageBody(text: u.text)
                             }
                         }
                         .fixedSize(horizontal: false, vertical: true)
@@ -343,7 +451,10 @@ struct RoundSummaryCard: View {
                         if m.isError {
                             Text(m.text).font(.system(size: 12.5)).foregroundStyle(Theme.danger).lineLimit(3)
                         } else {
-                            Text(summarizer.summary(for: m).text)
+                            // Same math-safe rendering as the discussion: LaTeX stays verbatim, set apart.
+                            Text(RichText.render(summarizer.summary(for: m).text,
+                                                 math: .init(font: .system(size: 12, design: .monospaced),
+                                                             color: Theme.mathInk, background: Theme.mathBG)))
                                 .font(.system(size: 13))
                                 .foregroundStyle(Theme.ink1)
                                 .multilineTextAlignment(.leading)
@@ -371,11 +482,11 @@ struct RoundSummaryCard: View {
         let methods = Set(round.replies.filter { !$0.isError }.map { summarizer.summary(for: $0).method })
         let text: String
         if let why = summarizer.unavailable {
-            text = "Summaries are the first sentences of each reply: \(why)."
+            text = "Reply summaries are the first sentences of each reply (\(why)). Lines addressed to you and what was not verified are quoted exactly."
         } else if methods.contains("first") {
             text = "Summarizing on this Mac…"
         } else {
-            text = "Summarized on this Mac by Apple's on-device model. Lines addressed to you are quoted exactly."
+            text = "Reply summaries are made on this Mac by Apple's on-device model and can be wrong; open a reply to check. Lines addressed to you and what was not verified are quoted exactly."
         }
         return Text(text).font(.system(size: 11)).foregroundStyle(Theme.ink3)
     }

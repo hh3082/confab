@@ -39,8 +39,12 @@ enum Main {
                 print("on-device model: \(OnDeviceModel.unavailableReason ?? "available")")
                 for r in rounds.suffix(2) {
                     print("\n=== Round: \(r.human.map { String($0.text.prefix(80)) } ?? "(no message from you)")")
-                    for d in r.replies.flatMap({ DirectedLine.lines(in: $0, human: Prefs.humanName) }) {
-                        print("TO YOU (\(d.message.name)): \(d.text.prefix(300))")
+                    let directed = r.replies.flatMap({ DirectedLine.lines(in: $0, human: Prefs.humanName) })
+                    for d in directed { print("TO YOU (\(d.message.name)): \(d.text.prefix(300))") }
+                    for m in r.replies {
+                        for u in UnverifiedLine.lines(in: m, skipping: directed.filter { $0.message.id == m.id }.map(\.text)) {
+                            print("NOT VERIFIED (\(m.name)): \(u.text.prefix(300))")
+                        }
                     }
                     for m in r.replies where !m.isError {
                         var text = OnDeviceModel.firstSentences(m.text, human: Prefs.humanName), how = "first sentences"
