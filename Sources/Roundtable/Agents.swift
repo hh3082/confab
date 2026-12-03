@@ -39,6 +39,7 @@ enum AgentFactory {
                          "--disallowedTools", "Bash,NotebookEdit"]
             }
             if !model.isEmpty { args += ["--model", model] }
+            args += ["--effort", Prefs.claudeEffort]
             return AgentCommand(executable: "claude", arguments: args + extra,
                                 env: Shell.environment(removing: ["ANTHROPIC_API_KEY", "CLAUDECODE"]))
 

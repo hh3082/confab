@@ -19,6 +19,8 @@ final class LocalAgent: InProcessAgent {
     private(set) var error: String?
     private(set) var wasCancelled = false
     private var task: URLSessionDataTask?
+    /// Characters of reasoning the server returned this turn (0 = no sign of thinking).
+    private(set) var thoughtChars = 0
 
     func consume(_ line: String) {}
 
@@ -45,7 +47,11 @@ final class LocalAgent: InProcessAgent {
 
         for round in 0..<LocalAgent.maxRounds {
             if wasCancelled { return }
-            var body: [String: Any] = ["model": model, "messages": messages, "temperature": 0.3, "stream": false]
+            var body: [String: Any] = ["model": model, "messages": messages, "temperature": 0.6, "stream": false]
+            if Prefs.localThinking {
+                // Qwen3 chat templates switch thinking on with enable_thinking (llama.cpp, vLLM, SGLang).
+                body["chat_template_kwargs"] = ["enable_thinking": true]
+            }
             // On the last round withhold tools so the model must answer.
             if round < LocalAgent.maxRounds - 1 { body["tools"] = tools }
             guard let resp = await post(url, body) else { return }
@@ -55,6 +61,8 @@ final class LocalAgent: InProcessAgent {
                 return
             }
             let content = LocalAgent.stripThinking(msg["content"] as? String ?? "")
+            let reasoning = (msg["reasoning_content"] as? String) ?? (msg["reasoning"] as? String) ?? ""
+            if !reasoning.isEmpty || (msg["content"] as? String ?? "").contains("</think>") { thoughtChars += max(reasoning.count, 1) }
             let calls = msg["tool_calls"] as? [[String: Any]] ?? []
             if calls.isEmpty {
                 finalText = content
@@ -141,7 +149,7 @@ final class LocalAgent: InProcessAgent {
         }
     }
 
-    static func stripThinking(_ s: String) -> String {
+    nonisolated static func stripThinking(_ s: String) -> String {
         var t = s
         while let open = t.range(of: "<think>") {
             if let close = t.range(of: "</think>", range: open.upperBound..<t.endIndex) {
@@ -234,5 +242,29 @@ final class LocalAgent: InProcessAgent {
         default:
             return "Error: unknown tool \(name)."
         }
+    }
+}
+
+extension LocalAgent {
+    /// One small request, printing what the server returns (for checking thinking support).
+    nonisolated static func probe() async -> String {
+        let base = Prefs.localURL
+        guard let url = URL(string: base.hasSuffix("/") ? base + "chat/completions" : base + "/chat/completions") else { return "No URL" }
+        var req = URLRequest(url: url, timeoutInterval: 300)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = Keychain.get(account: "local-api-key"), !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        var body: [String: Any] = ["model": Prefs.localModel, "stream": false, "temperature": 0.6,
+                                   "messages": [["role": "user", "content": "Is 391 prime? Answer yes or no, then one line of justification."]]]
+        if Prefs.localThinking { body["chat_template_kwargs"] = ["enable_thinking": true] }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "No JSON reply" }
+        let msg = ((o["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]) ?? [:]
+        var out = "message keys: \(msg.keys.sorted())\nusage: \(o["usage"] ?? "none")\n"
+        for k in ["reasoning_content", "reasoning"] { if let r = msg[k] as? String { out += "\(k): \(r.count) chars\n" } }
+        let c = msg["content"] as? String ?? ""
+        out += "content has <think>: \(c.contains("</think>"))\ncontent: \(stripThinking(c).prefix(300))"
+        return out
     }
 }

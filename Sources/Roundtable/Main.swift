@@ -7,6 +7,10 @@ import SwiftUI
 enum Main {
     static func main() {
         let args = CommandLine.arguments
+        if args.contains("--qwen-probe") {
+            Task { print(await LocalAgent.probe()); exit(0) }
+            RunLoop.main.run()
+        }
         if args.contains("--list-models") {
             Task {
                 let r = await LocalAgent.listModels()

@@ -116,6 +116,29 @@ enum Prefs {
     static var geminiBackend: String { d.string(forKey: "gemini.backend") ?? "antigravity" }
     static var geminiViaAntigravity: Bool { geminiBackend != "cli" }
 
+    /// Context window per model, in tokens.
+    static func contextTokens(_ s: Speaker) -> Int {
+        let v = d.integer(forKey: "context.\(s.rawValue)")
+        if v > 0 { return v }
+        return s == .local ? 256_000 : 1_000_000
+    }
+    /// Characters of transcript (plus inlined paper, for Gemini) sent per turn: 60% of the
+    /// window at a conservative 3 characters per token, leaving room for files the model
+    /// reads with its tools, its thinking, and its reply.
+    static func promptChars(_ s: Speaker) -> Int { Int(Double(contextTokens(s)) * 0.6 * 3.0) }
+
+    /// Claude Code effort level (low, medium, high, xhigh, max).
+    static var claudeEffort: String { d.string(forKey: "effort.claude") ?? "max" }
+    /// Ask the local model for its thinking mode (Qwen3 chat template).
+    static var localThinking: Bool { d.object(forKey: "local.thinking") == nil ? true : d.bool(forKey: "local.thinking") }
+
+    /// "round": everyone talks in turn. "lead": one model briefs the others, who work in parallel.
+    static var conversationMode: String { d.string(forKey: "conversationMode") ?? "round" }
+    static var leadAgent: Speaker {
+        let s = Speaker.from(name: d.string(forKey: "leadAgent") ?? "claude")
+        return s.isAgent ? s : .claude
+    }
+
     static var lastProject: String? {
         get { d.string(forKey: "lastProject") }
         set { d.set(newValue, forKey: "lastProject") }

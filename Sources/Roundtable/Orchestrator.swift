@@ -16,8 +16,8 @@ final class Orchestrator: ObservableObject {
     @Published var texCandidates: [String] = []
     @Published var banner: String?
 
-    private var current: StreamingProcess?
-    private var currentLocal: InProcessAgent?
+    private var currentProcs: [StreamingProcess] = []
+    private var currentLocals: [InProcessAgent] = []
     private var stopRequested = false
 
     init(autoOpen: Bool = true) {
@@ -127,6 +127,10 @@ final class Orchestrator: ObservableObject {
                 if enabledAgents.contains(s) && !recipients.contains(s) { recipients.append(s) }
             }
         }
+        if Prefs.conversationMode == "lead" {
+            Task { await runLead(mode: mode) }
+            return
+        }
         if recipients.isEmpty {
             system("No enabled participant was addressed.", error: true)
             return
@@ -153,8 +157,8 @@ final class Orchestrator: ObservableObject {
     func stop() {
         stopRequested = true
         queue.removeAll()
-        current?.cancel()
-        currentLocal?.cancel()
+        currentProcs.forEach { $0.cancel() }
+        currentLocals.forEach { $0.cancel() }
     }
 
     private func runQueue(_ initial: [Speaker], mode: TurnMode) async {
@@ -187,7 +191,7 @@ final class Orchestrator: ObservableObject {
     private func buildPrompt(for agent: Speaker, mode: TurnMode, repo: URL) -> String {
         let others = Speaker.agents.filter { $0 != agent && Prefs.enabled($0) }.map { $0.agentName }
         let human = Prefs.humanName
-        let transcript = DiscussionFile(repo: repo).transcript(limit: agent == .local ? min(Prefs.localTranscriptLimit, Prefs.transcriptLimit) : Prefs.transcriptLimit)
+        let transcript = DiscussionFile(repo: repo).transcript(limit: transcriptBudget(agent))
         let modeRules: String
         switch mode {
         case .discuss:
@@ -224,10 +228,186 @@ final class Orchestrator: ObservableObject {
         """
     }
 
+    // MARK: Lead mode
+
+    private func transcriptBudget(_ agent: Speaker) -> Int {
+        // Gemini via Antigravity also carries the paper (up to 40% of its budget).
+        agent == .gemini && Prefs.geminiViaAntigravity ? Prefs.promptChars(agent) * 3 / 5 : Prefs.promptChars(agent)
+    }
+
+    static let briefRegex = try! NSRegularExpression(
+        pattern: #"^[ \t>*_]*@(Claude|Gemini|Mistral|Qwen)[*_]*\s*:"#, options: [.anchorsMatchLines, .caseInsensitive])
+
+    /// Sections of a lead message that start with "@Name:" on their own line, keyed by worker.
+    static func briefs(in text: String) -> [(Speaker, String)] {
+        let ns = text as NSString
+        let ms = briefRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        var out: [(Speaker, String)] = []
+        for (i, m) in ms.enumerated() {
+            let who = Speaker.from(name: ns.substring(with: m.range(at: 1)))
+            let start = m.range.location + m.range.length
+            let end = i + 1 < ms.count ? ms[i + 1].range.location : ns.length
+            let body = ns.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if who.isAgent && !body.isEmpty { out.append((who, body)) }
+        }
+        return out
+    }
+
+    private func runLead(mode: TurnMode) async {
+        let lead = Prefs.leadAgent
+        guard enabledAgents.contains(lead) else {
+            system("Lead mode: the lead, \(lead.agentName), is switched off.", error: true)
+            return
+        }
+        let workers = enabledAgents.filter { $0 != lead }
+        running = true
+        stopRequested = false
+        var rounds = 0
+        let maxRounds = max(1, Prefs.followUps)
+        var afterWorkers = false
+        while !stopRequested {
+            guard let repo else { break }
+            let reply = await takeTurn(lead, mode: mode,
+                                       prompt: buildLeadPrompt(lead: lead, workers: workers, mode: mode,
+                                                               afterWorkers: afterWorkers, repo: repo))
+            guard let reply, !stopRequested else { break }
+            var assigned: [(Speaker, String)] = []
+            for (w, b) in Orchestrator.briefs(in: reply) where w != lead {
+                if workers.contains(w) { if !assigned.contains(where: { $0.0 == w }) { assigned.append((w, b)) } }
+                else { system("\(lead.agentName) briefed \(w.agentName), who is switched off; that brief was not sent.") }
+            }
+            if assigned.isEmpty { break }
+            if rounds >= maxRounds {
+                system("Follow-up limit (\(maxRounds)) reached; \(lead.agentName)'s new briefs were not sent. Press Continue or raise Follow-ups.")
+                break
+            }
+            rounds += 1
+            queue = assigned.map { $0.0 }
+            // Workers run at the same time, read-only, each seeing only its own briefs.
+            await withTaskGroup(of: Void.self) { group in
+                for (w, _) in assigned {
+                    let prompt = buildWorkerPrompt(worker: w, lead: lead, repo: repo)
+                    group.addTask { @MainActor in
+                        _ = await self.takeTurn(w, mode: .discuss, prompt: prompt, trackGit: false)
+                        self.queue.removeAll { $0 == w }
+                    }
+                }
+            }
+            afterWorkers = true
+        }
+        if stopRequested { system("Stopped by \(Prefs.humanName).") }
+        queue.removeAll()
+        running = false
+        for a in Speaker.agents { status[a] = nil }
+    }
+
+    private func modeRules(_ mode: TurnMode) -> String {
+        let human = Prefs.humanName
+        switch mode {
+        case .discuss:
+            return "MODE: DISCUSS. Do not create, modify or delete any file. You may read any file in the project."
+        case .edit:
+            return """
+            MODE: EDIT. You may make targeted edits to .tex and .bib files to carry out what the group has agreed or what \(human) asked. \
+            Change only what is needed; never rewrite a whole file or prose nobody asked to change. Do not touch DISCUSSION.md, .git, or build files, and do not run LaTeX yourself (the app compiles after your turn). \
+            In your reply, list each change you made (file, location, what changed).
+            """
+        }
+    }
+
+    private func paperNote(_ agent: Speaker) -> String {
+        agent == .gemini && Prefs.geminiViaAntigravity
+            ? "The paper's source is included at the end of this message."
+            : "Read the paper's files with your tools as needed."
+    }
+
+    private func buildLeadPrompt(lead: Speaker, workers: [Speaker], mode: TurnMode, afterWorkers: Bool, repo: URL) -> String {
+        let human = Prefs.humanName
+        let names = workers.map { $0.agentName }
+        let transcript = DiscussionFile(repo: repo).transcript(limit: transcriptBudget(lead))
+        let main = mainTex.isEmpty ? "" : "The main file is \(mainTex). "
+        let task: String
+        if workers.isEmpty {
+            task = "No workers are available. Answer \(human) directly."
+        } else if afterWorkers {
+            task = """
+            The workers have replied to your briefs (their replies are the latest messages above). Write your reply to \(human): \
+            say where the workers agree, where they disagree and who is right, and what you recommend. Check a worker's claim yourself before relying on it. \
+            If something still needs checking, you may write new briefs in the same format instead; otherwise write no briefs.
+            """
+        } else {
+            task = """
+            Decide whether to delegate. To assign work, start a section on its own line with "@Name:" (for example "@\(names.first ?? "Gemini"):") \
+            followed by a self-contained brief: what to check or produce, which file and lines, and what to report back. \
+            Workers run at the same time and can only read. They do not see each other's replies, the other briefs, or your other text, so each brief must stand on its own. \
+            If the request needs no help, answer \(human) directly and write no briefs. If you delegate, do not edit files in this turn; you get another turn after the workers reply.
+            """
+        }
+        return """
+        You are \(lead.agentName), the LEAD co-author, working with \(human) (the human lead author) on the LaTeX paper in the current directory, a git clone of an Overleaf project. \
+        \(main)\(paperNote(lead))
+        \(workers.isEmpty ? "" : "You coordinate these workers: \(names.joined(separator: ", ")). ")
+
+        Ground rules from \(human):
+        \(Prefs.groundRules)
+
+        \(modeRules(mode))
+
+        ===== CONVERSATION SO FAR (DISCUSSION.md) =====
+        \(transcript)
+        ===== END OF CONVERSATION =====
+
+        \(task)
+        """
+    }
+
+    /// What a worker may see: the human's messages, the lead's briefs to this worker, and its own replies.
+    private func workerTranscript(worker: Speaker, lead: Speaker, limit: Int) -> String {
+        var parts: [String] = []
+        for m in messages where !m.isStreaming && !m.isError {
+            if m.speaker == .human {
+                parts.append("### \(m.name) · \(m.date.stamp)\n\n\(m.text)")
+            } else if m.speaker == lead {
+                let mine = Orchestrator.briefs(in: m.text).filter { $0.0 == worker }.map { "@\(worker.agentName): \($0.1)" }
+                if !mine.isEmpty { parts.append("### \(lead.agentName) (brief to you) · \(m.date.stamp)\n\n" + mine.joined(separator: "\n\n")) }
+            } else if m.speaker == worker {
+                parts.append("### \(m.name) (you) · \(m.date.stamp)\n\n\(m.text)")
+            }
+        }
+        var text = parts.joined(separator: "\n\n")
+        if text.count > limit {
+            text = "[Earlier messages omitted for length.]\n" + String(text.suffix(limit))
+        }
+        return text
+    }
+
+    private func buildWorkerPrompt(worker: Speaker, lead: Speaker, repo: URL) -> String {
+        let human = Prefs.humanName
+        let main = mainTex.isEmpty ? "" : "The main file is \(mainTex). "
+        return """
+        You are \(worker.agentName), a WORKER helping \(lead.agentName) (the lead co-author) and \(human) (the human lead author) on the LaTeX paper in the current directory, a git clone of an Overleaf project. \
+        \(main)\(paperNote(worker))
+
+        You see \(human)'s messages, \(lead.agentName)'s briefs to you, and your own earlier replies. You do not see other workers. \
+        Answer the latest brief from \(lead.agentName) thoroughly and precisely, pointing to file and line numbers. Start your reply with "@\(lead.agentName)". \
+        Say plainly what you checked and what you could not verify.
+
+        Ground rules from \(human):
+        \(Prefs.groundRules)
+
+        \(modeRules(.discuss))
+
+        ===== WHAT YOU CAN SEE OF THE CONVERSATION =====
+        \(workerTranscript(worker: worker, lead: lead, limit: transcriptBudget(worker)))
+        ===== END =====
+        """
+    }
+
     /// Runs one agent turn. Returns the reply text, or nil on error/stop.
-    private func takeTurn(_ agent: Speaker, mode: TurnMode) async -> String? {
+    private func takeTurn(_ agent: Speaker, mode: TurnMode, prompt customPrompt: String? = nil,
+                          trackGit: Bool = true) async -> String? {
         guard let repo else { return nil }
-        let prompt = buildPrompt(for: agent, mode: mode, repo: repo)
+        let prompt = customPrompt ?? buildPrompt(for: agent, mode: mode, repo: repo)
         var cmd: AgentCommand?
         var exe: URL?
         let inProcess = agent == .local || (agent == .gemini && Prefs.geminiViaAntigravity)
@@ -240,7 +420,7 @@ final class Orchestrator: ObservableObject {
             cmd = c; exe = e
         }
 
-        let before = isGitRepo ? await snapshot() : [:]
+        let before = (isGitRepo && trackGit) ? await snapshot() : [:]
 
         var live = ChatMessage(speaker: agent, name: agent.agentName, date: Date(), mode: mode,
                                text: "", isStreaming: true)
@@ -254,7 +434,7 @@ final class Orchestrator: ObservableObject {
         if let cmd, let exe {
             parser = AgentFactory.parser(for: agent)
             let proc = StreamingProcess()
-            current = proc
+            currentProcs.append(proc)
             result = await proc.run(executable: exe, arguments: cmd.arguments, cwd: repo,
                                     env: cmd.env, timeout: 20 * 60) { [weak self] line in
                 guard let self, idx < self.messages.count else { return }
@@ -263,19 +443,19 @@ final class Orchestrator: ObservableObject {
                 self.messages[idx].activity = parser.activity
                 if let a = parser.activity { self.status[agent] = a }
             }
-            current = nil
+            currentProcs.removeAll { $0 === proc }
             cancelled = proc.wasCancelled
         } else {
             let local: InProcessAgent = agent == .local ? LocalAgent() : AntigravityAgent()
             parser = local
-            currentLocal = local
+            currentLocals.append(local)
             await local.run(prompt: prompt, mode: mode, repo: repo) { [weak self] in
                 guard let self, idx < self.messages.count else { return }
                 self.messages[idx].text = local.liveText
                 self.messages[idx].activity = local.activity
                 if let a = local.activity { self.status[agent] = a }
             }
-            currentLocal = nil
+            currentLocals.removeAll { $0 === local }
             cancelled = local.wasCancelled
         }
         status[agent] = nil
@@ -305,7 +485,7 @@ final class Orchestrator: ObservableObject {
         // Errors are shown but not written to DISCUSSION.md, so other models do not read them.
         if !failed { DiscussionFile(repo: repo).append(live) }
 
-        if isGitRepo {
+        if isGitRepo && trackGit {
             await afterTurn(agent: agent, mode: mode, before: before, reply: reply)
         }
         return failed ? nil : reply

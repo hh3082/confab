@@ -203,7 +203,8 @@ final class AntigravityAgent: InProcessAgent {
     // MARK: Paper inlining
 
     static func paperSection(repo: URL, mode: TurnMode) -> String {
-        let limit = 200_000
+        // Up to 40% of Gemini's prompt budget for the paper; the transcript gets the rest.
+        let limit = Prefs.promptChars(.gemini) * 2 / 5
         var files: [String] = []
         if let e = FileManager.default.enumerator(at: repo, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for case let u as URL in e where ["tex", "bib"].contains(u.pathExtension.lowercased()) {

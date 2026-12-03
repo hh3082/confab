@@ -44,9 +44,21 @@ struct Sidebar: View {
     @AppStorage("enabled.gemini") var geminiOn = true
     @AppStorage("enabled.mistral") var mistralOn = true
     @AppStorage("enabled.local") var localOn = false
+    @AppStorage("conversationMode") var convMode = "round"
+    @AppStorage("leadAgent") var leadRaw = "claude"
 
     var body: some View {
         List {
+            if convMode == "lead" {
+                Section("Lead") {
+                    Picker("Lead", selection: $leadRaw) {
+                        ForEach(Speaker.agents, id: \.self) { s in Text(s.agentName).tag(s.rawValue) }
+                    }
+                    .labelsHidden()
+                    Text("The lead briefs the others, who work in parallel and do not see each other.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Section("Participants") {
                 row(.claude, $claudeOn)
                 row(.gemini, $geminiOn)
@@ -84,7 +96,7 @@ struct Sidebar: View {
             Circle().fill(s.color).frame(width: 9, height: 9).padding(.top, 5)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.agentName).fontWeight(.medium)
-                Text(o.status[s] ?? (on.wrappedValue ? "idle" : "off"))
+                Text(o.status[s] ?? (on.wrappedValue ? (convMode == "lead" ? (s.rawValue == leadRaw ? "lead" : "worker") : "idle") : "off"))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
@@ -192,6 +204,7 @@ struct Composer: View {
     @State private var draft = ""
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
     @AppStorage("followUps") private var followUps = 3
+    @AppStorage("conversationMode") private var convMode = "round"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -201,9 +214,15 @@ struct Composer: View {
                         .buttonStyle(.bordered).controlSize(.small)
                 }
                 Spacer()
-                Stepper("Follow-ups: \(followUps)", value: $followUps, in: 0...8)
+                Picker("", selection: $convMode) {
+                    Text("Round").tag("round")
+                    Text("Lead").tag("lead")
+                }
+                .pickerStyle(.segmented).frame(width: 120).labelsHidden()
+                .help("Round: everyone replies in turn and can @mention each other. Lead: one model briefs the others, who work in parallel without seeing each other.")
+                Stepper(convMode == "lead" ? "Rounds: \(max(1, followUps))" : "Follow-ups: \(followUps)", value: $followUps, in: 0...8)
                     .controlSize(.small)
-                    .help("How many extra turns the models may trigger by @mentioning each other")
+                    .help(convMode == "lead" ? "How many rounds of briefs the lead may send" : "How many extra turns the models may trigger by @mentioning each other")
                 Picker("", selection: $modeRaw) {
                     ForEach(TurnMode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
                 }
@@ -252,6 +271,14 @@ struct Composer: View {
     }
 }
 
+private func ctxRow(_ name: String, _ v: Binding<Int>) -> some View {
+    Picker(name, selection: v) {
+        ForEach([128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000], id: \.self) { n in
+            Text(n >= 1_000_000 ? "\(n / 1_000_000)M" : "\(n / 1000)K").tag(n)
+        }
+    }
+}
+
 struct SettingsView: View {
     @AppStorage("humanName") var humanName = ""
     @AppStorage("model.claude") var claudeModel = ""
@@ -262,10 +289,14 @@ struct SettingsView: View {
     @AppStorage("extraArgs.gemini") var geminiArgs = ""
     @AppStorage("extraArgs.mistral") var mistralArgs = ""
     @AppStorage("groundRules") var groundRules = ""
-    @AppStorage("transcriptLimit") var transcriptLimit = 80_000
+    @AppStorage("effort.claude") var claudeEffort = "max"
+    @AppStorage("local.thinking") var localThinking = true
+    @AppStorage("context.claude") var ctxClaude = 1_000_000
+    @AppStorage("context.gemini") var ctxGemini = 1_000_000
+    @AppStorage("context.mistral") var ctxMistral = 1_000_000
+    @AppStorage("context.local") var ctxLocal = 256_000
     @AppStorage("local.url") var localURL = ""
     @AppStorage("local.model") var localModel = ""
-    @AppStorage("local.transcriptLimit") var localLimit = 24_000
     @State private var localKey = Keychain.get(account: "local-api-key") ?? ""
     @State private var savedLocalKey = false
     @State private var fetchedModels: [String] = []
@@ -279,6 +310,9 @@ struct SettingsView: View {
                 TextField("Your name", text: $humanName, prompt: Text("Harsha"))
                 Section("Claude (Claude Code CLI, your Anthropic subscription)") {
                     TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
+                    Picker("Effort", selection: $claudeEffort) {
+                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                    }
                     TextField("Extra arguments", text: $claudeArgs)
                 }
                 Section("Gemini") {
@@ -305,7 +339,7 @@ struct SettingsView: View {
                     TextField("Extra arguments", text: $geminiArgs)
                 }
                 Section("Mistral (Mistral Vibe CLI)") {
-                    Text("Vibe uses its own login or the model in ~/.vibe/config.toml. An API key stored here is passed to Vibe as MISTRAL_API_KEY.")
+                    Text("Vibe uses its own login, and the model, thinking level and compaction threshold in ~/.vibe/config.toml (active_model). An API key stored here is passed to Vibe as MISTRAL_API_KEY.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         SecureField("Mistral API key (optional)", text: $mistralKey)
@@ -332,8 +366,7 @@ struct SettingsView: View {
                         .fixedSize()
                     }
                     if let fetchError { Text(fetchError).font(.caption).foregroundStyle(.orange) }
-                    Stepper("Transcript sent to Qwen: \(localLimit / 1000)k characters",
-                            value: $localLimit, in: 8_000...200_000, step: 4_000)
+                    Toggle("Ask for thinking (enable_thinking)", isOn: $localThinking)
                     HStack {
                         SecureField("API key (only if the server needs one)", text: $localKey)
                         Button(savedLocalKey ? "Saved" : "Save to Keychain") {
@@ -343,8 +376,14 @@ struct SettingsView: View {
                     Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Turn Qwen on in the sidebar.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Stepper("Transcript sent per turn: \(transcriptLimit / 1000)k characters",
-                        value: $transcriptLimit, in: 20_000...400_000, step: 20_000)
+                Section("Context windows (tokens)") {
+                    ctxRow("Claude", $ctxClaude)
+                    ctxRow("Gemini", $ctxGemini)
+                    ctxRow("Mistral", $ctxMistral)
+                    ctxRow("Qwen", $ctxLocal)
+                    Text("Each turn sends up to 60% of the window (at about 3 characters per token) as conversation history, plus the paper for Gemini; the rest is left for files the model reads, its thinking and its reply.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             .tabItem { Label("Participants", systemImage: "person.3") }
