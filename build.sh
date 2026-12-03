@@ -25,6 +25,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --deep --sign - "$APP"
 mkdir -p ~/Applications
+# A running copy keeps the old code; quit it and reopen after installing.
+WAS_RUNNING=0
+if pgrep -f "Roundtable.app/Contents/MacOS/Roundtable" >/dev/null; then
+  WAS_RUNNING=1
+  osascript -e 'quit app "Roundtable"' || true
+  sleep 2
+fi
 rm -rf ~/Applications/Roundtable.app
 cp -R "$APP" ~/Applications/
 echo "Installed ~/Applications/Roundtable.app"
+if [ "$WAS_RUNNING" = 1 ]; then open ~/Applications/Roundtable.app; echo "Restarted Roundtable"; fi
