@@ -26,7 +26,8 @@ enum Main {
             Task { @MainActor in
                 let o = Orchestrator(autoOpen: false)
                 await o.open(repo)
-                o.send(message, mode: mode)
+                if message == "--continue" { o.continueDiscussion() } else { o.send(message, mode: mode) }
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 while o.running || o.messages.last?.speaker == .human { try? await Task.sleep(nanoseconds: 200_000_000) }
                 for m in o.messages {
                     print("[\(m.name)\(m.mode == .edit ? " · edit" : "")\(m.isError ? " · ERROR" : "")]\n\(m.text)\n")

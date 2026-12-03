@@ -141,6 +141,19 @@ final class Orchestrator: ObservableObject {
     /// Let the models continue among themselves without a new human message.
     func continueDiscussion() {
         guard !running, repo != nil else { return }
+        if Prefs.conversationMode == "lead" {
+            // Send the lead's latest briefs (to workers who have not answered since), in parallel.
+            let lead = Prefs.leadAgent
+            if let i = messages.lastIndex(where: { $0.speaker == lead && !$0.isError && !$0.isStreaming }) {
+                let answered = Set(messages[(i + 1)...].filter { !$0.isError }.map { $0.speaker })
+                let pending = Orchestrator.briefs(in: messages[i].text)
+                    .filter { $0.0 != lead && !answered.contains($0.0) && enabledAgents.contains($0.0) }
+                Task { await runLead(mode: .discuss, startWith: pending.isEmpty ? nil : pending) }
+            } else {
+                Task { await runLead(mode: .discuss) }
+            }
+            return
+        }
         // Whoever was mentioned in the last agent message, else everyone.
         let lastAgent = messages.last(where: { $0.speaker.isAgent })
         var next: [Speaker] = []
@@ -235,13 +248,15 @@ final class Orchestrator: ObservableObject {
         agent == .gemini && Prefs.geminiViaAntigravity ? Prefs.promptChars(agent) * 3 / 5 : Prefs.promptChars(agent)
     }
 
+    static let strictBriefRegex = try! NSRegularExpression(
+        pattern: #"^[ \t>*_-]*@(Claude|Gemini|Mistral|Qwen)[*_]*[ \t]*:"#, options: [.anchorsMatchLines, .caseInsensitive])
     static let briefRegex = try! NSRegularExpression(
-        pattern: #"^[ \t>*_]*@(Claude|Gemini|Mistral|Qwen)[*_]*\s*:"#, options: [.anchorsMatchLines, .caseInsensitive])
+        pattern: #"^[ \t>*_-]*@(Claude|Gemini|Mistral|Qwen)\b[*_]*[ \t]*:?"#, options: [.anchorsMatchLines, .caseInsensitive])
 
     /// Sections of a lead message that start with "@Name:" on their own line, keyed by worker.
-    static func briefs(in text: String) -> [(Speaker, String)] {
+    static func briefs(in text: String, strict: Bool = false) -> [(Speaker, String)] {
         let ns = text as NSString
-        let ms = briefRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let ms = (strict ? strictBriefRegex : briefRegex).matches(in: text, range: NSRange(location: 0, length: ns.length))
         var out: [(Speaker, String)] = []
         for (i, m) in ms.enumerated() {
             let who = Speaker.from(name: ns.substring(with: m.range(at: 1)))
@@ -253,7 +268,7 @@ final class Orchestrator: ObservableObject {
         return out
     }
 
-    private func runLead(mode: TurnMode) async {
+    private func runLead(mode: TurnMode, startWith: [(Speaker, String)]? = nil) async {
         let lead = Prefs.leadAgent
         guard enabledAgents.contains(lead) else {
             system("Lead mode: the lead, \(lead.agentName), is switched off.", error: true)
@@ -265,14 +280,23 @@ final class Orchestrator: ObservableObject {
         var rounds = 0
         let maxRounds = max(1, Prefs.followUps)
         var afterWorkers = false
+        var resume = startWith
         while !stopRequested {
             guard let repo else { break }
-            let reply = await takeTurn(lead, mode: mode,
-                                       prompt: buildLeadPrompt(lead: lead, workers: workers, mode: mode,
-                                                               afterWorkers: afterWorkers, repo: repo))
-            guard let reply, !stopRequested else { break }
+            let briefsNow: [(Speaker, String)]
+            if let r = resume {
+                briefsNow = r      // Continue: the lead already wrote these briefs
+                resume = nil
+            } else {
+                let reply = await takeTurn(lead, mode: mode,
+                                           prompt: buildLeadPrompt(lead: lead, workers: workers, mode: mode,
+                                                                   afterWorkers: afterWorkers, repo: repo))
+                guard let reply, !stopRequested else { break }
+                // After the workers reply, only explicit "@Name:" sections count as new briefs.
+                briefsNow = Orchestrator.briefs(in: reply, strict: afterWorkers)
+            }
             var assigned: [(Speaker, String)] = []
-            for (w, b) in Orchestrator.briefs(in: reply) where w != lead {
+            for (w, b) in briefsNow where w != lead {
                 if workers.contains(w) { if !assigned.contains(where: { $0.0 == w }) { assigned.append((w, b)) } }
                 else { system("\(lead.agentName) briefed \(w.agentName), who is switched off; that brief was not sent.") }
             }
@@ -408,6 +432,10 @@ final class Orchestrator: ObservableObject {
                           trackGit: Bool = true) async -> String? {
         guard let repo else { return nil }
         let prompt = customPrompt ?? buildPrompt(for: agent, mode: mode, repo: repo)
+        let debug = ProcessInfo.processInfo.environment["ROUNDTABLE_DEBUG"] != nil
+        let t0 = Date()
+        if debug { FileHandle.standardError.write("[debug] \(agent.agentName) start \(t0.timeIntervalSince1970)\n".data(using: .utf8)!) }
+        defer { if debug { FileHandle.standardError.write("[debug] \(agent.agentName) end +\(String(format: "%.1f", Date().timeIntervalSince(t0)))s\n".data(using: .utf8)!) } }
         var cmd: AgentCommand?
         var exe: URL?
         let inProcess = agent == .local || (agent == .gemini && Prefs.geminiViaAntigravity)
