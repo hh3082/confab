@@ -80,6 +80,7 @@ enum AgentFactory {
     static func loginHint(for agent: Speaker) -> String {
         switch agent {
         case .claude: return "Open Terminal, run `claude`, and type /login."
+        case .gemini where Prefs.geminiViaAntigravity: return "Open the Antigravity app and make sure you are signed in."
         case .gemini: return "Open Terminal and run `gemini` once to sign in with your Google account (choose Login with Google; Workspace/Enterprise accounts may also need GOOGLE_CLOUD_PROJECT set)."
         case .mistral: return "Open Terminal and run `vibe --setup`, or store a Mistral API key in Roundtable Settings."
         default: return ""

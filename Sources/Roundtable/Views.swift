@@ -256,6 +256,7 @@ struct SettingsView: View {
     @AppStorage("humanName") var humanName = ""
     @AppStorage("model.claude") var claudeModel = ""
     @AppStorage("model.gemini") var geminiModel = ""
+    @AppStorage("gemini.backend") var geminiBackend = "antigravity"
     @AppStorage("extraArgs.claude") var claudeArgs = ""
     @AppStorage("extraArgs.gemini") var geminiArgs = ""
     @AppStorage("extraArgs.mistral") var mistralArgs = ""
@@ -279,8 +280,17 @@ struct SettingsView: View {
                     TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
                     TextField("Extra arguments", text: $claudeArgs)
                 }
-                Section("Gemini (Gemini CLI, your Google login)") {
-                    TextField("Model", text: $geminiModel, prompt: Text("default (e.g. gemini-2.5-pro)"))
+                Section("Gemini") {
+                    Picker("Connect through", selection: $geminiBackend) {
+                        Text("Antigravity app").tag("antigravity")
+                        Text("Gemini CLI").tag("cli")
+                    }
+                    TextField("Model", text: $geminiModel,
+                              prompt: Text(geminiBackend == "cli" ? "default (e.g. gemini-2.5-pro)" : "pro (or flash, flash_lite, a model id)"))
+                    if geminiBackend != "cli" {
+                        Text("Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     TextField("Extra arguments", text: $geminiArgs)
                 }
                 Section("Mistral (Mistral Vibe CLI)") {

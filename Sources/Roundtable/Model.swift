@@ -112,6 +112,10 @@ enum Prefs {
     /// Local models often run with a small context window; send them a shorter transcript.
     static var localTranscriptLimit: Int { d.object(forKey: "local.transcriptLimit") as? Int ?? 24_000 }
 
+    /// How Gemini is reached: "antigravity" (default) or "cli".
+    static var geminiBackend: String { d.string(forKey: "gemini.backend") ?? "antigravity" }
+    static var geminiViaAntigravity: Bool { geminiBackend != "cli" }
+
     static var lastProject: String? {
         get { d.string(forKey: "lastProject") }
         set { d.set(newValue, forKey: "lastProject") }

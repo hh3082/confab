@@ -17,7 +17,7 @@ final class Orchestrator: ObservableObject {
     @Published var banner: String?
 
     private var current: StreamingProcess?
-    private var currentLocal: LocalAgent?
+    private var currentLocal: InProcessAgent?
     private var stopRequested = false
 
     init(autoOpen: Bool = true) {
@@ -203,7 +203,7 @@ final class Orchestrator: ObservableObject {
         if !mainTex.isEmpty { main = "The main file is \(mainTex). " }
         return """
         You are \(agent.agentName), one of the AI co-authors in a group chat with \(human) (the human lead author)\(others.isEmpty ? "" : " and " + others.joined(separator: ", ")). \
-        You are working on the LaTeX paper in the current directory, a git clone of an Overleaf project. \(main)Read the paper's files with your tools as needed.
+        You are working on the LaTeX paper in the current directory, a git clone of an Overleaf project. \(main)\(agent == .gemini && Prefs.geminiViaAntigravity ? "The paper's source is included at the end of this message." : "Read the paper's files with your tools as needed.")
 
         How the chat works:
         - Write one chat message to the group as your reply. Be specific and concise; point to file and line or section numbers when you refer to the paper.
@@ -230,7 +230,8 @@ final class Orchestrator: ObservableObject {
         let prompt = buildPrompt(for: agent, mode: mode, repo: repo)
         var cmd: AgentCommand?
         var exe: URL?
-        if agent != .local {
+        let inProcess = agent == .local || (agent == .gemini && Prefs.geminiViaAntigravity)
+        if !inProcess {
             let c = AgentFactory.command(for: agent, mode: mode, prompt: prompt, repo: repo)
             guard let e = Shell.which(c.executable) else {
                 system("\(agent.agentName) is unavailable: `\(c.executable)` is not installed. \(installHint(agent))", error: true)
@@ -265,7 +266,7 @@ final class Orchestrator: ObservableObject {
             current = nil
             cancelled = proc.wasCancelled
         } else {
-            let local = LocalAgent()
+            let local: InProcessAgent = agent == .local ? LocalAgent() : AntigravityAgent()
             parser = local
             currentLocal = local
             await local.run(prompt: prompt, mode: mode, repo: repo) { [weak self] in

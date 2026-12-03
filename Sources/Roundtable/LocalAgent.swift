@@ -3,8 +3,16 @@ import Foundation
 /// A participant served from an OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp
 /// server, mlx_lm.server, vLLM). It has no CLI agent, so the app supplies the tools:
 /// list_files, read_file, grep, and (Edit mode only) edit_file / create_file.
+/// A participant that runs inside the app (no CLI process).
 @MainActor
-final class LocalAgent: StreamParser {
+protocol InProcessAgent: StreamParser {
+    var wasCancelled: Bool { get }
+    func cancel()
+    func run(prompt: String, mode: TurnMode, repo: URL, onUpdate: @escaping () -> Void) async
+}
+
+@MainActor
+final class LocalAgent: InProcessAgent {
     private(set) var liveText = ""
     private(set) var finalText: String?
     private(set) var activity: String?
