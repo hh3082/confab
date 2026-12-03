@@ -34,6 +34,8 @@ extension RoundtableApp {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // A crash or a quit during a turn leaves the busy marker behind; nothing runs at launch.
+        if !Orchestrator.headless { Orchestrator.writeBusyMarker(false) }
         // ROUNDTABLE_APPEARANCE=light|dark forces an appearance (layout checks).
         switch ProcessInfo.processInfo.environment["ROUNDTABLE_APPEARANCE"] {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)

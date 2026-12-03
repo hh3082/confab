@@ -749,7 +749,10 @@ final class Orchestrator: ObservableObject {
         var live = ChatMessage(speaker: agent, name: agent.agentName, date: Date(), mode: mode,
                                text: "", isStreaming: true)
         messages.append(live)
-        let idx = messages.count - 1
+        // Look the message up by id: the array can be replaced while the turn runs (a reload),
+        // and a stored position would then point past the end or at another message.
+        let liveID = live.id
+        let hint = messages.count - 1
         status[agent] = mode == .edit ? "editing…" : "thinking…"
 
         let parser: StreamParser
@@ -761,10 +764,11 @@ final class Orchestrator: ObservableObject {
             currentProcs.append(proc)
             result = await proc.run(executable: exe, arguments: cmd.arguments, cwd: repo,
                                     env: cmd.env, timeout: 40 * 60, stdin: cmd.stdin) { [weak self] line in
-                guard let self, idx < self.messages.count else { return }
+                guard let self else { return }
                 parser.consume(line)
-                self.messages[idx].text = parser.liveText
-                self.messages[idx].activity = parser.activity
+                guard let i = self.messageIndex(liveID, hint: hint) else { return }
+                self.messages[i].text = parser.liveText
+                self.messages[i].activity = parser.activity
                 if let a = parser.activity { self.status[agent] = a }
             }
             currentProcs.removeAll { $0 === proc }
@@ -774,9 +778,9 @@ final class Orchestrator: ObservableObject {
             parser = local
             currentLocals.append(local)
             await local.run(prompt: prompt, mode: mode, repo: repo) { [weak self] in
-                guard let self, idx < self.messages.count else { return }
-                self.messages[idx].text = local.liveText
-                self.messages[idx].activity = local.activity
+                guard let self, let i = self.messageIndex(liveID, hint: hint) else { return }
+                self.messages[i].text = local.liveText
+                self.messages[i].activity = local.activity
                 if let a = local.activity { self.status[agent] = a }
             }
             currentLocals.removeAll { $0 === local }
@@ -800,12 +804,13 @@ final class Orchestrator: ObservableObject {
             failed = true
         }
 
-        live = messages[idx]
+        let at = messageIndex(liveID, hint: hint)
+        if let at { live = messages[at] }
         live.text = reply
         live.isStreaming = false
         live.activity = nil
         live.isError = failed
-        messages[idx] = live
+        if let at { messages[at] = live } else { messages.append(live) }
         // Errors are shown but not written to DISCUSSION.md, so other models do not read them.
         if !failed { DiscussionFile(repo: repo).append(live) }
 
@@ -813,6 +818,12 @@ final class Orchestrator: ObservableObject {
             await afterTurn(agent: agent, mode: mode, before: before, reply: reply)
         }
         return failed ? nil : reply
+    }
+
+    /// Where the message with `id` is now; `hint` is where it was put.
+    private func messageIndex(_ id: ChatMessage.ID, hint: Int) -> Int? {
+        if hint < messages.count, messages[hint].id == id { return hint }
+        return messages.lastIndex { $0.id == id }
     }
 
     private func looksLikeAuth(_ s: String) -> Bool {
