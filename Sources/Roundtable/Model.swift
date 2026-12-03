@@ -66,8 +66,12 @@ enum Prefs {
     static var d: UserDefaults { .standard }
 
     static var humanName: String {
-        let n = d.string(forKey: "humanName") ?? ""
-        return n.isEmpty ? "Harsha" : n
+        let n = (d.string(forKey: "humanName") ?? "").trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? defaultHumanName : n
+    }
+    /// First name of the macOS account, used until the user sets a name.
+    static var defaultHumanName: String {
+        NSFullUserName().split(separator: " ").first.map(String.init) ?? "Me"
     }
 
     static func enabled(_ s: Speaker) -> Bool {
@@ -106,14 +110,14 @@ enum Prefs {
     /// OpenAI-compatible base URL for the local model, e.g. http://mac-studio.local:11434/v1
     static var localURL: String { (d.string(forKey: "local.url") ?? "").trimmingCharacters(in: .whitespaces) }
     static var localModel: String {
-        let m = (d.string(forKey: "local.model") ?? "").trimmingCharacters(in: .whitespaces)
-        return m.isEmpty ? "qwen3.8-27b" : m
+        (d.string(forKey: "local.model") ?? "").trimmingCharacters(in: .whitespaces)
     }
     /// Local models often run with a small context window; send them a shorter transcript.
     static var localTranscriptLimit: Int { d.object(forKey: "local.transcriptLimit") as? Int ?? 24_000 }
 
-    /// How Gemini is reached: "antigravity" (default) or "cli".
-    static var geminiBackend: String { d.string(forKey: "gemini.backend") ?? "antigravity" }
+    /// How Gemini is reached: "cli" (default) or "antigravity" (experimental: relies on
+    /// Antigravity's undocumented local server and conversation database).
+    static var geminiBackend: String { d.string(forKey: "gemini.backend") ?? "cli" }
     static var geminiViaAntigravity: Bool { geminiBackend != "cli" }
 
     /// Context window per model, in tokens.

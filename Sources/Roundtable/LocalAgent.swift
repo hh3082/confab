@@ -39,6 +39,10 @@ final class LocalAgent: InProcessAgent {
             return
         }
         let model = Prefs.localModel
+        guard !model.isEmpty else {
+            error = "No model set. Open Roundtable Settings, then Fetch models or type the model id your server serves."
+            return
+        }
         var messages: [[String: Any]] = [
             ["role": "system", "content": "You can inspect the paper with the tools provided. Paths are relative to the repository root. Use the tools before making claims about the paper's content. When you are done, reply with your chat message as plain text (no tool call)."],
             ["role": "user", "content": prompt],

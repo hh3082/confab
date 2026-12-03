@@ -126,8 +126,9 @@ struct ChatView: View {
                             Text("No discussion yet. Ask a question below; @Claude, @Gemini or @Mistral address one model, and no mention addresses everyone.")
                                 .foregroundStyle(.secondary).padding(.top, 30)
                         }
+                        let current = currentIDs
                         ForEach(o.messages) { m in
-                            MessageRow(message: m).id(m.id)
+                            DimmableRow(isCurrent: current.contains(m.id)) { MessageRow(message: m) }.id(m.id)
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -140,6 +141,30 @@ struct ChatView: View {
             Divider()
             Composer()
         }
+    }
+}
+
+extension ChatView {
+    /// Messages shown at full opacity: the newest one and any still streaming
+    /// (Lead-mode workers stream side by side). Everything earlier is dimmed.
+    var currentIDs: Set<ChatMessage.ID> {
+        var ids = Set(o.messages.filter(\.isStreaming).map(\.id))
+        if let last = o.messages.last { ids.insert(last.id) }
+        return ids
+    }
+}
+
+/// Dims earlier messages; hovering one brings it back to full opacity for reading.
+struct DimmableRow<Content: View>: View {
+    let isCurrent: Bool
+    @ViewBuilder let content: Content
+    @State private var hovering = false
+
+    var body: some View {
+        content
+            .opacity(isCurrent || hovering ? 1 : 0.4)
+            .animation(.easeInOut(duration: 0.25), value: isCurrent || hovering)
+            .onHover { hovering = $0 }
     }
 }
 
@@ -283,7 +308,7 @@ struct SettingsView: View {
     @AppStorage("humanName") var humanName = ""
     @AppStorage("model.claude") var claudeModel = ""
     @AppStorage("model.gemini") var geminiModel = ""
-    @AppStorage("gemini.backend") var geminiBackend = "antigravity"
+    @AppStorage("gemini.backend") var geminiBackend = "cli"
 
     @AppStorage("extraArgs.claude") var claudeArgs = ""
     @AppStorage("extraArgs.gemini") var geminiArgs = ""
@@ -307,7 +332,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Form {
-                TextField("Your name", text: $humanName, prompt: Text("Harsha"))
+                TextField("Your name", text: $humanName, prompt: Text(Prefs.defaultHumanName))
                 Section("Claude (Claude Code CLI, your Anthropic subscription)") {
                     TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
                     Picker("Effort", selection: $claudeEffort) {
@@ -317,7 +342,7 @@ struct SettingsView: View {
                 }
                 Section("Gemini") {
                     Picker("Connect through", selection: $geminiBackend) {
-                        Text("Antigravity app").tag("antigravity")
+                        Text("Antigravity app (experimental)").tag("antigravity")
                         Text("Gemini CLI").tag("cli")
                     }
                     if geminiBackend == "cli" {
@@ -333,7 +358,7 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if geminiBackend != "cli" {
-                        Text("Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
+                        Text("Experimental: this uses Antigravity's undocumented local interface, which an Antigravity update can break. Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     TextField("Extra arguments", text: $geminiArgs)
@@ -352,7 +377,7 @@ struct SettingsView: View {
                 Section("Qwen (local model, OpenAI-compatible server)") {
                     TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
                     HStack {
-                        TextField("Model", text: $localModel, prompt: Text("qwen3.8-27b"))
+                        TextField("Model", text: $localModel, prompt: Text("model id (use Fetch models)"))
                         Menu(fetchedModels.isEmpty ? "Fetch models" : "Choose") {
                             ForEach(fetchedModels, id: \.self) { m in Button(m) { localModel = m } }
                         } primaryAction: {
