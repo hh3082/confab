@@ -146,6 +146,27 @@ struct InteractionGraph: Codable, Equatable {
         return CGPoint(x: 300, y: 190)
     }
 
+    /// The same graph shifted so its blocks sit in the middle of the canvas (the editor tag
+    /// above a block and the port dot to its right count as part of the block). Relative
+    /// positions, and so the turn order, do not change.
+    func centered() -> InteractionGraph {
+        guard !nodes.isEmpty else { return self }
+        let hw = Double(InteractionGraph.box.width) / 2, hh = Double(InteractionGraph.box.height) / 2
+        let minX = nodes.map { $0.x - hw }.min()!
+        let maxX = nodes.map { $0.x + hw + 6 }.max()!
+        let minY = nodes.map { $0.y - hh - ($0.who == editor ? 12 : 0) }.min()!
+        let maxY = nodes.map { $0.y + hh }.max()!
+        let dx = Double(InteractionGraph.canvas.width) / 2 - (minX + maxX) / 2
+        let dy = Double(InteractionGraph.canvas.height) / 2 - (minY + maxY) / 2
+        guard abs(dx) > 0.5 || abs(dy) > 0.5 else { return self }
+        var g = self
+        for i in g.nodes.indices {
+            g.nodes[i].x += dx
+            g.nodes[i].y += dy
+        }
+        return g
+    }
+
     /// Drops arrows that point at missing blocks or into You, and keeps You on the canvas.
     func normalized() -> InteractionGraph {
         var g = self
@@ -219,7 +240,7 @@ struct InteractionGraph: Codable, Equatable {
             for h in helpers { _ = g.connect(lead, h) }
             g.editor = lead
         }
-        return g
+        return g.centered()
     }
 
     /// The preset this graph matches (ignoring where the blocks sit), if any.
@@ -242,7 +263,7 @@ struct InteractionGraph: Codable, Equatable {
     static func load() -> InteractionGraph {
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let g = try? JSONDecoder().decode(InteractionGraph.self, from: data) {
-            return g.normalized()
+            return g.normalized().centered()
         }
         // First run with graphs: carry over the old Round/Lead choice and the enabled models.
         let on = Speaker.agents.filter { Prefs.enabled($0) }

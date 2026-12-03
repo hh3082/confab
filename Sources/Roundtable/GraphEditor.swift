@@ -15,10 +15,14 @@ struct GraphColumn: View {
 
     /// The header title shows only when the column is at least this wide.
     private static let titleMinWidth: CGFloat = 450
+    /// Inset of the board card from the column edges: the same 14 pt margin as the details
+    /// text and the composer column, so no column runs to the window edge.
+    private static let margin: CGFloat = 14
 
     var body: some View {
         GeometryReader { geo in
-            let hc = BoardTransform.canvasHeight(width: geo.size.width, paneHeight: geo.size.height)
+            let hc = BoardTransform.canvasHeight(width: geo.size.width - 2 * Self.margin,
+                                                 paneHeight: geo.size.height - Self.margin)
             VStack(spacing: 0) {
                 header(showTitle: geo.size.width >= Self.titleMinWidth)
                 VStack(spacing: 0) {
@@ -30,6 +34,12 @@ struct GraphColumn: View {
                 }
                 .environment(\.colorScheme, .dark)
                 .transaction { $0.animation = nil }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .padding(.horizontal, Self.margin)
+                .padding(.top, Self.margin)
+                // Keep the graph centered when blocks are added or removed.
+                .onChange(of: o.graph.nodes.count) { _, _ in o.graph = o.graph.centered() }
                 ScrollView { details }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if o.repo != nil { paperRow }
@@ -500,7 +510,12 @@ struct GraphCanvas: View {
         }
         // Cleanup for a drag that ended or was cancelled. It runs after onEnded, which has
         // already done the same, so it only matters for a cancel.
-        .onChange(of: blockDragging) { _, on in if !on { dragOrigin = nil } }
+        .onChange(of: blockDragging) { _, on in
+            if !on {
+                dragOrigin = nil
+                g = g.centered()
+            }
+        }
         .onChange(of: portDragging) { _, on in
             if !on {
                 linkFrom = nil
