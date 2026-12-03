@@ -145,13 +145,15 @@ enum OnDeviceModel {
     /// only for the findings (it once reported a settled step as unverified).
     static let instructions = """
     You summarize one message from a discussion between AI co-authors and a human author about a LaTeX mathematics paper. \
-    Write at most three plain sentences in the third person: what the author of the message found or claims, and what they checked. \
+    Write at most three plain sentences: what the author of the message found or claims, and what they checked. \
+    Refer to the author by the name given with the message, repeating the name (for example "Claude found ... Claude checked ..."). \
+    Never write "the author", "they" or "the message". \
     Do not say what they did not verify or could not check; that is shown separately. \
     Keep any LaTeX, file names and line numbers exactly as written. \
     Do not add opinions, praise or a preamble, and do not use bullet points.
     """
     /// Changes when the instructions change, so older cached summaries are made again.
-    static let promptVersion = "v3"
+    static let promptVersion = "v4"
 
     /// A two-to-three-sentence summary. Long messages are summarized in parts first.
     static func summarize(_ text: String, speaker: String) async throws -> String {
@@ -159,13 +161,13 @@ enum OnDeviceModel {
         guard #available(macOS 26.0, *) else { throw SummaryError.unavailable }
         let chunks = chunk(text, limit: 4500)
         if chunks.count == 1 {
-            return atMostThree(try await ask("Message from \(speaker):\n\n\(chunks[0])", maxTokens: 170))
+            return named(atMostThree(try await ask("Message from \(speaker). Refer to \(speaker) by name.\n\n\(chunks[0])", maxTokens: 170)), speaker)
         }
         var parts: [String] = []
         for (i, c) in chunks.enumerated() {
-            parts.append(try await ask("Part \(i + 1) of \(chunks.count) of a message from \(speaker). Summarize this part in one or two sentences.\n\n\(c)", maxTokens: 140))
+            parts.append(try await ask("Part \(i + 1) of \(chunks.count) of a message from \(speaker). Summarize this part in one or two sentences, referring to \(speaker) by name.\n\n\(c)", maxTokens: 140))
         }
-        return atMostThree(try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message.\n\n" + parts.joined(separator: "\n"), maxTokens: 170))
+        return named(atMostThree(try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message, referring to \(speaker) by name.\n\n" + parts.joined(separator: "\n"), maxTokens: 170)), speaker)
         #else
         throw SummaryError.unavailable
         #endif
@@ -179,6 +181,14 @@ enum OnDeviceModel {
         return r.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     #endif
+
+    /// Backstop for the instruction to use the name: "the author" becomes the model's name.
+    static func named(_ text: String, _ speaker: String) -> String {
+        text.replacingOccurrences(of: "The author's", with: "\(speaker)'s")
+            .replacingOccurrences(of: "the author's", with: "\(speaker)'s")
+            .replacingOccurrences(of: "The author", with: speaker)
+            .replacingOccurrences(of: "the author", with: speaker)
+    }
 
     /// The first three sentences of the model's answer (it sometimes writes more).
     static func atMostThree(_ text: String) -> String {
@@ -372,9 +382,10 @@ struct RoundSummaryCard: View {
 
     var body: some View {
         let directed = round.replies.flatMap { DirectedLine.lines(in: $0, human: human) }
-        let unverified = round.replies.flatMap { m in
-            UnverifiedLine.lines(in: m, skipping: directed.filter { $0.message.id == m.id }.map(\.text))
-        }
+        // Each reply's "not verified" passages, shown right after that reply's summary.
+        let unverified = Dictionary(uniqueKeysWithValues: round.replies.map { m in
+            (m.id, UnverifiedLine.lines(in: m, skipping: directed.filter { $0.message.id == m.id }.map(\.text)))
+        })
         VStack(alignment: .leading, spacing: 12) {
             if !directed.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -393,27 +404,10 @@ struct RoundSummaryCard: View {
                     }
                 }
             }
-            if !unverified.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    label("Not verified")
-                    ForEach(unverified) { u in
-                        HStack(alignment: .top, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 1).fill(Theme.ink3).frame(width: 2)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(u.message.name)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(u.message.speaker.ink)
-                                MessageBody(text: u.text)
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
             if !round.replies.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     label(round.replies.count == 1 ? "Reply" : "Replies")
-                    ForEach(round.replies) { m in replyRow(m) }
+                    ForEach(round.replies) { m in replyRow(m, unverified: unverified[m.id] ?? []) }
                 }
             }
             if !round.notes.isEmpty {
@@ -434,7 +428,7 @@ struct RoundSummaryCard: View {
     }
 
     @ViewBuilder
-    private func replyRow(_ m: ChatMessage) -> some View {
+    private func replyRow(_ m: ChatMessage, unverified: [UnverifiedLine]) -> some View {
         let open = expanded.contains(m.id)
         VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -471,6 +465,20 @@ struct RoundSummaryCard: View {
             }
             .buttonStyle(.plain)
             .help(open ? "Hide the full reply" : "Read the full reply")
+            if !unverified.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    label("Not verified")
+                    ForEach(unverified) { u in
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 1).fill(Theme.ink3).frame(width: 2)
+                            MessageBody(text: u.text)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.leading, 15)
+                .padding(.top, 2)
+            }
             if open {
                 MessageRow(message: m)
                     .padding(.leading, 15)
