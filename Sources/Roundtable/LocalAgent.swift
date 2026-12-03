@@ -171,9 +171,9 @@ final class LocalAgent: InProcessAgent {
         let int: [String: Any] = ["type": "integer"]
         var specs = [
             fn("list_files", "List files in the repository (or a subdirectory).", ["path": str], []),
-            fn("read_file", "Read a text file with line numbers. Optional 1-based start_line/end_line (max 400 lines per call).",
+            fn("read_file", "Read a file with line numbers; for a PDF this returns its extracted text with [page N] markers. Optional 1-based start_line/end_line (max 400 lines per call).",
                ["path": str, "start_line": int, "end_line": int], ["path"]),
-            fn("grep", "Search files for a regular expression; returns file:line:text matches.",
+            fn("grep", "Search the folder's files and the text of its PDFs for a regular expression; returns file:line:text matches.",
                ["pattern": str, "path": str], ["pattern"]),
         ]
         if edit {
@@ -186,7 +186,12 @@ final class LocalAgent: InProcessAgent {
     }
 
     /// Resolve a model-supplied path, refusing anything outside the repository.
-    static func resolve(_ p: String, in repo: URL) -> URL? {
+    static func resolve(_ p: String, in repo: URL, allowTextDir: Bool = false) -> URL? {
+        if allowTextDir {
+            let td = Workspace.textDir(repo).standardizedFileURL.resolvingSymlinksInPath().path
+            let u = URL(fileURLWithPath: p).standardizedFileURL.resolvingSymlinksInPath()
+            if p.hasPrefix("/") && u.path.hasPrefix(td + "/") { return u }
+        }
         let root = repo.standardizedFileURL.resolvingSymlinksInPath().path
         let u = (p.hasPrefix("/") ? URL(fileURLWithPath: p) : repo.appendingPathComponent(p))
             .standardizedFileURL.resolvingSymlinksInPath()
@@ -199,13 +204,18 @@ final class LocalAgent: InProcessAgent {
         let path = a["path"] as? String ?? ""
         switch name {
         case "list_files":
-            guard let dir = resolve(path.isEmpty ? "." : path, in: repo) else { return "Error: path outside the repository." }
-            let r = await runCommand("git", ["ls-files", "--cached", "--others", "--exclude-standard", "--", dir.path], cwd: repo)
-            let lines = r.stdout.split(separator: "\n")
+            let prefix = path.isEmpty || path == "." ? "" : (path.hasSuffix("/") ? path : path + "/")
+            let lines = Workspace.files(repo).filter { prefix.isEmpty || $0.hasPrefix(prefix) }
+                .map { $0.lowercased().hasSuffix(".pdf") ? "\($0)  (PDF; read_file returns its extracted text)" : $0 }
             return lines.isEmpty ? "(no files)" : lines.prefix(500).joined(separator: "\n")
         case "read_file":
-            guard let u = resolve(path, in: repo) else { return "Error: path outside the repository." }
-            guard let s = try? String(contentsOf: u, encoding: .utf8) else { return "Error: cannot read \(path)." }
+            guard var u = resolve(path, in: repo, allowTextDir: true) else { return "Error: path outside the repository." }
+            if u.pathExtension.lowercased() == "pdf" {
+                // PDFs: return the extracted text (with [page N] markers).
+                let rel = String(u.path.dropFirst(repo.standardizedFileURL.resolvingSymlinksInPath().path.count + 1))
+                u = Workspace.textURL(repo, for: rel)
+            }
+            guard let s = try? String(contentsOf: u, encoding: .utf8) else { return "Error: cannot read \(path) as text." }
             let lines = s.components(separatedBy: "\n")
             let start = max(1, a["start_line"] as? Int ?? 1)
             let end = min(lines.count, a["end_line"] as? Int ?? (start + 399), start + 399)
@@ -217,7 +227,15 @@ final class LocalAgent: InProcessAgent {
             let pattern = a["pattern"] as? String ?? ""
             guard let dir = resolve(path.isEmpty ? "." : path, in: repo) else { return "Error: path outside the repository." }
             let r = await runCommand("git", ["grep", "-n", "-I", "-E", "--untracked", "-e", pattern, "--", dir.path], cwd: repo)
-            let lines = r.stdout.split(separator: "\n")
+            var lines = r.stdout.split(separator: "\n").map(String.init)
+            // Also search the text of the folder's PDFs, reported under the PDF's name.
+            let td = Workspace.textDir(repo)
+            let pr = await runCommand("grep", ["-rnI", "-E", "-e", pattern, "."], cwd: td)
+            for l in pr.stdout.split(separator: "\n") {
+                var s = String(l)
+                if s.hasPrefix("./") { s.removeFirst(2) }
+                lines.append(s.replacingOccurrences(of: ".pdf.txt:", with: ".pdf (text):"))
+            }
             return lines.isEmpty ? "(no matches)" : lines.prefix(120).joined(separator: "\n")
         case "edit_file", "create_file":
             guard edit else { return "Error: editing is not allowed in Discuss mode." }

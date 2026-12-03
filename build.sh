@@ -27,7 +27,12 @@ codesign --force --deep --sign - "$APP"
 mkdir -p ~/Applications
 # A running copy keeps the old code; quit it and reopen after installing.
 WAS_RUNNING=0
+BUSY="$HOME/Library/Caches/Roundtable/busy"
 if pgrep -f "Roundtable.app/Contents/MacOS/Roundtable" >/dev/null; then
+  if [ -f "$BUSY" ] && kill -0 "$(cat "$BUSY")" 2>/dev/null; then
+    echo "Roundtable is in the middle of a turn: not installing. Run ./build.sh again when it is idle."
+    exit 1
+  fi
   WAS_RUNNING=1
   osascript -e 'quit app "Roundtable"' || true
   sleep 2

@@ -75,13 +75,14 @@ final class StreamingProcess {
 
     /// Runs the process. `onLine` is called on the main queue for each stdout line.
     func run(executable: URL, arguments: [String], cwd: URL, env: [String: String],
-             timeout: TimeInterval? = nil,
+             timeout: TimeInterval? = nil, stdin: Data? = nil,
              onLine: @escaping (String) -> Void) async -> ProcessResult {
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = cwd
         process.environment = env
-        process.standardInput = FileHandle.nullDevice
+        let inPipe = Pipe()
+        process.standardInput = stdin == nil ? FileHandle.nullDevice : inPipe
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
@@ -92,6 +93,14 @@ final class StreamingProcess {
             return ProcessResult(status: -1, stdout: "", stderr: "Could not start \(executable.path): \(error.localizedDescription)")
         }
 
+        if let stdin {
+            // Large prompts go through stdin: argv is capped at about 1 MB on macOS.
+            DispatchQueue.global().async {
+                let h = inPipe.fileHandleForWriting
+                try? h.write(contentsOf: stdin)
+                try? h.close()
+            }
+        }
         if let timeout {
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                 self?.cancel()

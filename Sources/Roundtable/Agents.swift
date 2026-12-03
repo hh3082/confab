@@ -7,6 +7,7 @@ struct AgentCommand {
     var arguments: [String]
     var env: [String: String]
     var tempFiles: [URL] = []
+    var stdin: Data? = nil
 }
 
 /// Accumulates a provider's streamed output into display text, activity and errors.
@@ -26,8 +27,9 @@ enum AgentFactory {
         switch agent {
         case .claude:
             // Subscription login: make sure an API key in the environment does not take over.
-            var args = ["-p", prompt, "--output-format", "stream-json", "--verbose",
-                        "--include-partial-messages"]
+            // The prompt goes on stdin (argv is capped at about 1 MB).
+            var args = ["-p", "--output-format", "stream-json", "--verbose",
+                        "--include-partial-messages", "--add-dir", Workspace.textDir(repo).path]
             switch mode {
             case .discuss:
                 args += ["--permission-mode", "default",
@@ -41,7 +43,8 @@ enum AgentFactory {
             if !model.isEmpty { args += ["--model", model] }
             args += ["--effort", Prefs.claudeEffort]
             return AgentCommand(executable: "claude", arguments: args + extra,
-                                env: Shell.environment(removing: ["ANTHROPIC_API_KEY", "CLAUDECODE"]))
+                                env: Shell.environment(removing: ["ANTHROPIC_API_KEY", "CLAUDECODE"]),
+                                stdin: Data(prompt.utf8))
 
         case .gemini:
             var args = ["-p", prompt, "--output-format", "stream-json", "--skip-trust"]
@@ -52,9 +55,9 @@ enum AgentFactory {
 
         case .mistral:
             // The default (Rust) Vibe harness accepts -p but not --prompt-file.
-            var args = ["-p", prompt, "--output", "streaming",
-                        "--workdir", repo.path, "--trust", "--max-turns", "40",
-                        "--agent", "auto-approve"]
+            var args = ["-p", "--output", "streaming",
+                        "--workdir", repo.path, "--add-dir", Workspace.textDir(repo).path,
+                        "--trust", "--max-turns", "60", "--agent", "auto-approve"]
             // --enabled-tools in programmatic mode disables every tool not listed.
             var tools = ["read_file", "grep", "web_search", "web_fetch"]
             if mode == .edit { tools += ["edit", "write_file"] }
@@ -63,7 +66,7 @@ enum AgentFactory {
             if let key = Keychain.get(account: "mistral-api-key"), !key.isEmpty { env["MISTRAL_API_KEY"] = key }
             _ = model // Vibe picks its model from ~/.vibe/config.toml (active_model).
             return AgentCommand(executable: "vibe", arguments: args + extra,
-                                env: Shell.environment(adding: env))
+                                env: Shell.environment(adding: env), stdin: Data(prompt.utf8))
 
         default:
             fatalError("no CLI for \(agent)")

@@ -35,7 +35,8 @@ final class AntigravityAgent: InProcessAgent {
             error = "Antigravity is not running. Open the Antigravity app (signed in), then try again."
             return
         }
-        let fullPrompt = prompt + "\n\n" + AntigravityAgent.paperSection(repo: repo, mode: mode)
+        let room = min(Prefs.promptChars(.gemini), AntigravityAgent.argvLimit) - prompt.utf8.count - 2_000
+        let fullPrompt = prompt + "\n\n===== WORKING FOLDER CONTENTS =====\n" + AntigravityAgent.paperSection(repo: repo, mode: mode, limit: max(room, 0))
         var env = Shell.environment()
         env["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:\(daemon.port)"
         env["ANTIGRAVITY_CSRF_TOKEN"] = daemon.token
@@ -202,29 +203,28 @@ final class AntigravityAgent: InProcessAgent {
 
     // MARK: Paper inlining
 
-    static func paperSection(repo: URL, mode: TurnMode) -> String {
-        // Up to 40% of Gemini's prompt budget for the paper; the transcript gets the rest.
-        let limit = Prefs.promptChars(.gemini) * 2 / 5
-        var files: [String] = []
-        if let e = FileManager.default.enumerator(at: repo, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for case let u as URL in e where ["tex", "bib"].contains(u.pathExtension.lowercased()) {
-                files.append(String(u.path.dropFirst(repo.path.count + 1)))
-            }
+    /// agentapi takes the prompt as a command-line argument, which macOS caps at about 1 MB.
+    static let argvLimit = 900_000
+
+    static func paperSection(repo: URL, mode: TurnMode, limit: Int) -> String {
+        let all = Workspace.files(repo)
+        func rank(_ p: String) -> Int {
+            let l = p.lowercased()
+            if l == "main.tex" || l.hasSuffix("/main.tex") { return 0 }
+            if l.hasSuffix(".tex") { return 1 }
+            if l.hasSuffix(".bib") { return 2 }
+            if l.hasSuffix(".pdf") { return 4 }
+            return 3
         }
-        files.sort { a, b in
-            // main-looking files first
-            let am = a.hasSuffix("main.tex"), bm = b.hasSuffix("main.tex")
-            return am != bm ? am : a < b
-        }
-        var out = """
-        You cannot open files in this conversation. The paper's source is included below, with line numbers.
-        """
-        switch mode {
-        case .discuss:
-            out += " Do not propose file edits in this turn unless asked; this is a discussion turn.\n"
-        case .edit:
+        let ordered = all.filter { p in
+            let ext = (p as NSString).pathExtension.lowercased()
+            return Workspace.textExts.contains(ext) || ext == "pdf"
+        }.filter { $0 != DiscussionFile.fileName }.sorted { (rank($0), $0) < (rank($1), $1) }
+
+        var out = ""
+        if mode == .edit {
             out += """
-             To change a file, include one block per change in your reply, exactly in this form:
+            To change a file, include one block per change in your reply, exactly in this form:
             <<<EDIT path/to/file.tex
             exact existing text (copied verbatim, enough to be unique, without line numbers)
             ===
@@ -233,27 +233,29 @@ final class AntigravityAgent: InProcessAgent {
             The app applies each block and reports whether it applied. Only .tex and .bib files can be edited.
 
             """
+        } else {
+            out += "This is a discussion turn: do not propose file edits unless asked.\n\n"
         }
-        var used = out.count
+        var used = out.utf8.count
         var omitted: [String] = []
-        for f in files {
-            let url = repo.appendingPathComponent(f)
-            guard let s = try? String(contentsOf: url, encoding: .utf8) else { continue }
+        for f in ordered {
             var section: String
-            if f.hasSuffix(".bib") {
-                let keyRe = try! NSRegularExpression(pattern: #"@\w+\s*\{\s*([^,\s]+)\s*,"#)
-                let keys = keyRe.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length))
-                    .map { (s as NSString).substring(with: $0.range(at: 1)) }
-                section = "===== FILE: \(f) (citation keys only) =====\n" + keys.joined(separator: ", ") + "\n"
+            if f.lowercased().hasSuffix(".pdf") {
+                guard let t = try? String(contentsOf: Workspace.textURL(repo, for: f), encoding: .utf8) else { omitted.append(f); continue }
+                section = "===== PDF: \(f) (extracted text) =====\n\(t)\n"
             } else {
+                guard let s = try? String(contentsOf: repo.appendingPathComponent(f), encoding: .utf8) else { continue }
                 let numbered = s.components(separatedBy: "\n").enumerated().map { "\($0.offset + 1)\t\($0.element)" }
                 section = "===== FILE: \(f) =====\n" + numbered.joined(separator: "\n") + "\n"
             }
-            if used + section.count > limit { omitted.append(f); continue }
+            let n = section.utf8.count
+            if used + n > limit { omitted.append(f); continue }
             out += section
-            used += section.count
+            used += n
         }
-        if !omitted.isEmpty { out += "\n[Omitted for length: \(omitted.joined(separator: ", "))]\n" }
+        if !omitted.isEmpty {
+            out += "\n[Not included because of the prompt size limit: \(omitted.joined(separator: ", ")). Ask \(Prefs.humanName) or another co-author if you need them.]\n"
+        }
         return out
     }
 

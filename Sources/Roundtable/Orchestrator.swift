@@ -7,7 +7,23 @@ import CryptoKit
 final class Orchestrator: ObservableObject {
     @Published var repo: URL?
     @Published var messages: [ChatMessage] = []
-    @Published var running = false
+    @Published var running = false {
+        didSet { Orchestrator.writeBusyMarker(running) }
+    }
+    /// build.sh checks this file so it never restarts Roundtable in the middle of a turn.
+    static let busyMarker = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Roundtable/busy")
+    static func writeBusyMarker(_ busy: Bool) {
+        guard !Orchestrator.headless else { return }
+        if busy {
+            try? FileManager.default.createDirectory(at: busyMarker.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? "\(ProcessInfo.processInfo.processIdentifier)".write(to: busyMarker, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: busyMarker)
+        }
+    }
+    /// Set by headless test runs: they must not change the user's saved project.
+    static var headless = false
     @Published var queue: [Speaker] = []
     @Published var status: [Speaker: String] = [:]
     @Published var branch = ""
@@ -41,7 +57,7 @@ final class Orchestrator: ObservableObject {
 
     func open(_ url: URL) async {
         repo = url
-        Prefs.lastProject = url.path
+        if !Orchestrator.headless { Prefs.lastProject = url.path }
         messages = DiscussionFile(repo: url).load()
         scanTex()
         let top = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd: url)
@@ -220,7 +236,7 @@ final class Orchestrator: ObservableObject {
         if !mainTex.isEmpty { main = "The main file is \(mainTex). " }
         return """
         You are \(agent.agentName), one of the AI co-authors in a group chat with \(human) (the human lead author)\(others.isEmpty ? "" : " and " + others.joined(separator: ", ")). \
-        You are working on the LaTeX paper in the current directory, a git clone of an Overleaf project. \(main)\(agent == .gemini && Prefs.geminiViaAntigravity ? "The paper's source is included at the end of this message." : "Read the paper's files with your tools as needed.")
+        You are working on the LaTeX paper in the current directory, a git clone of an Overleaf project. \(main)\(paperNote(agent))
 
         How the chat works:
         - Write one chat message to the group as your reply. Be specific and concise; point to file and line or section numbers when you refer to the paper.
@@ -276,6 +292,7 @@ final class Orchestrator: ObservableObject {
         }
         let workers = enabledAgents.filter { $0 != lead }
         running = true
+        if let repo { await Workspace.preparePDFs(repo) }
         stopRequested = false
         var rounds = 0
         let maxRounds = max(1, Prefs.followUps)
@@ -340,9 +357,20 @@ final class Orchestrator: ObservableObject {
     }
 
     private func paperNote(_ agent: Speaker) -> String {
-        agent == .gemini && Prefs.geminiViaAntigravity
-            ? "The paper's source is included at the end of this message."
-            : "Read the paper's files with your tools as needed."
+        guard let repo else { return "" }
+        if agent == .gemini && Prefs.geminiViaAntigravity {
+            return """
+            You cannot open files in this conversation, so the working folder's text files and the text of its PDFs are included at the end of this message. Files in the working folder:
+            \(Workspace.manifest(repo, showTextPaths: false))
+            """
+        }
+        let pdfNote = agent == .claude
+            ? "You can read the PDFs directly; text versions are also listed."
+            : "Your file tools read text only, so read a PDF through its text version (listed below)."
+        return """
+        You have read access to the whole working folder (the current directory). Read the paper's files and any reference PDFs with your tools as needed. \(pdfNote) Files in the working folder:
+        \(Workspace.manifest(repo, showTextPaths: true))
+        """
     }
 
     private func buildLeadPrompt(lead: Speaker, workers: [Speaker], mode: TurnMode, afterWorkers: Bool, repo: URL) -> String {
@@ -431,6 +459,7 @@ final class Orchestrator: ObservableObject {
     private func takeTurn(_ agent: Speaker, mode: TurnMode, prompt customPrompt: String? = nil,
                           trackGit: Bool = true) async -> String? {
         guard let repo else { return nil }
+        await Workspace.preparePDFs(repo)
         let prompt = customPrompt ?? buildPrompt(for: agent, mode: mode, repo: repo)
         let debug = ProcessInfo.processInfo.environment["ROUNDTABLE_DEBUG"] != nil
         let t0 = Date()
@@ -464,7 +493,7 @@ final class Orchestrator: ObservableObject {
             let proc = StreamingProcess()
             currentProcs.append(proc)
             result = await proc.run(executable: exe, arguments: cmd.arguments, cwd: repo,
-                                    env: cmd.env, timeout: 20 * 60) { [weak self] line in
+                                    env: cmd.env, timeout: 40 * 60, stdin: cmd.stdin) { [weak self] line in
                 guard let self, idx < self.messages.count else { return }
                 parser.consume(line)
                 self.messages[idx].text = parser.liveText

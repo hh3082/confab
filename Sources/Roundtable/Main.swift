@@ -24,6 +24,7 @@ enum Main {
             let mode = TurnMode(rawValue: args[i + 2]) ?? .discuss
             let message = args[i + 3]
             Task { @MainActor in
+                Orchestrator.headless = true
                 let o = Orchestrator(autoOpen: false)
                 await o.open(repo)
                 if message == "--continue" { o.continueDiscussion() } else { o.send(message, mode: mode) }
