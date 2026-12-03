@@ -232,6 +232,7 @@ final class Orchestrator: ObservableObject {
     private func startRun(_ mode: TurnMode, _ body: @escaping @MainActor () async -> Void) {
         running = true
         stopRequested = false
+        reloadIfChangedOutside()
         runGraph = graph
         runMode = mode
         turnsThisRun = 0
@@ -252,6 +253,16 @@ final class Orchestrator: ObservableObject {
             self.running = false
             for a in Speaker.agents { self.status[a] = nil }
         }
+    }
+
+    /// Prompts are built from `messages`, so pick up entries another process (a headless run,
+    /// a second window) wrote to DISCUSSION.md. Agent errors are never written to the file;
+    /// they are dropped from the view when this reloads.
+    private func reloadIfChangedOutside() {
+        guard let repo else { return }
+        let onFile = DiscussionFile(repo: repo).load()
+        let inMemory = messages.filter { !$0.isStreaming && !($0.speaker.isAgent && $0.isError) }
+        if onFile.count != inMemory.count { messages = onFile }
     }
 
     private func enqueue(_ s: [Speaker]) { for a in s where !queue.contains(a) { queue.append(a) } }
