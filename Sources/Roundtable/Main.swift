@@ -40,7 +40,10 @@ enum Main {
                 }
                 if let r = args.firstIndex(of: "--render"), r + 1 < args.count {
                     // Draw the graph editor sheet to a PNG (layout check; controls may render as placeholders).
-                    let renderer = ImageRenderer(content: GraphEditorSheet(graph: o.graph).environmentObject(o))
+                    let renderer = ImageRenderer(content: GraphCanvas(g: .constant(o.graph), selNode: .constant(nil), selEdge: .constant(nil),
+                                                                  hint: .constant(nil), status: [.claude: "reading main.tex"], queued: [.local],
+                                                                  liveEdges: Set(o.graph.edges.filter { $0.from == .claude }.prefix(1)), animate: false)
+                        .padding(20).background(Color(nsColor: .underPageBackgroundColor)))
                     renderer.scale = 2
                     if let img = renderer.nsImage, let tiff = img.tiffRepresentation,
                        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
@@ -50,7 +53,7 @@ enum Main {
                     exit(0)
                 }
                 if args.contains("--plan") {
-                    print(o.graph.plan(rounds: Prefs.followUps).map { "- " + $0 }.joined(separator: "\n"))
+                    print(o.graph.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
                     exit(0)
                 }
                 await o.open(repo)

@@ -287,7 +287,7 @@ struct InteractionGraph: Codable, Equatable {
     }
 
     /// What happens to a message, in the order the app runs it.
-    func plan(rounds: Int) -> [String] {
+    func plan(rounds: Int?) -> [String] {
         let kids = youChildren
         guard !kids.isEmpty else {
             return ["No model gets your messages yet. Drag from the dot on You's right edge onto a model."]
@@ -328,8 +328,11 @@ struct InteractionGraph: Codable, Equatable {
         if anyHelpers {
             out.append("Each model sees your messages, everything from the models it has arrows to, and only the briefs from models that brief it one way.")
         }
-        let r = max(1, rounds)
-        out.append("Loops stop after \(r) round\(r == 1 ? "" : "s"): at most \(r) round\(r == 1 ? "" : "s") of briefs per model, and \(r) extra turn\(r == 1 ? "" : "s") from @mentions per conversation.")
+        if let r = rounds {
+            out.append("Loops stop after \(r) round\(r == 1 ? "" : "s"): at most \(r) round\(r == 1 ? "" : "s") of briefs per model, and \(r) extra turn\(r == 1 ? "" : "s") from @mentions per conversation.")
+        } else {
+            out.append("Loops have no round limit. A message stops when no one briefs or @mentions anyone, when you press Stop, or after \(Orchestrator.maxTurnsPerRun) turns.")
+        }
         if let e = editor, reach.contains(e) {
             out.append("In Edit mode only \(label(e)) may edit files; the others read.")
         } else if let e = editor {

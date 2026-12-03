@@ -91,6 +91,14 @@ enum Prefs {
         d.object(forKey: "followUps") == nil ? 3 : d.integer(forKey: "followUps")
     }
 
+    /// Rounds per loop: rounds of briefs per model and extra turns from @mentions per
+    /// conversation. nil means no limit; the per-message turn backstop still applies.
+    static var roundLimit: Int? {
+        let v = d.object(forKey: "roundLimit") as? Int ?? max(1, followUps)
+        return v <= 0 ? nil : v
+    }
+    static func roundLimitLabel(_ v: Int) -> String { v <= 0 ? "No limit" : "\(v)" }
+
     static var groundRules: String {
         let r = d.string(forKey: "groundRules") ?? ""
         return r.isEmpty ? defaultGroundRules : r

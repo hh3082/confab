@@ -35,7 +35,8 @@ final class Orchestrator: ObservableObject {
     @Published var graph = InteractionGraph.load() {
         didSet { if !Orchestrator.headless && graph != oldValue { graph.save() } }
     }
-    @Published var showGraphEditor = false
+    /// Arrows along which work is in flight (drawn animated in the graph pane).
+    @Published var liveEdges: Set<InteractionGraph.Edge> = []
 
     private var currentProcs: [StreamingProcess] = []
     private var currentLocals: [InProcessAgent] = []
@@ -220,7 +221,7 @@ final class Orchestrator: ObservableObject {
         var combining: [Speaker] = []  // helpers whose replies it is combining
     }
 
-    static let maxTurnsPerRun = 60
+    nonisolated static let maxTurnsPerRun = 60
     private var runGraph = InteractionGraph(nodes: [], edges: [], editor: nil)
     private var runMode: TurnMode = .discuss
     private var turnsThisRun = 0
@@ -250,6 +251,7 @@ final class Orchestrator: ObservableObject {
             await body()
             if self.stopRequested { self.system("Stopped by \(Prefs.humanName).") }
             self.queue.removeAll()
+            self.liveEdges.removeAll()
             self.running = false
             for a in Speaker.agents { self.status[a] = nil }
         }
@@ -288,23 +290,28 @@ final class Orchestrator: ObservableObject {
     private func runDiscussion(_ members: [Speaker], from: Speaker, parallel: Bool,
                                mentionedBy first: Speaker? = nil) async {
         var pending: [(Speaker, Speaker?)] = members.map { ($0, first) }
-        var budget = Prefs.followUps
+        var budget = Prefs.roundLimit   // nil: no limit
         var warned = false
         enqueue(members)
         while !pending.isEmpty && !halted {
             let (x, by) = pending.removeFirst()
             dequeue(x)
-            guard let said = await runModel(x, from: from, parallel: parallel, mentionedBy: by), !halted else { continue }
+            let edge = InteractionGraph.Edge(from: by ?? from, to: x)
+            let lit = runGraph.has(edge.from, edge.to)
+            if lit { liveEdges.insert(edge) }
+            let reply = await runModel(x, from: from, parallel: parallel, mentionedBy: by)
+            if lit { liveEdges.remove(edge) }
+            guard let said = reply, !halted else { continue }
             for p in Orchestrator.mentionedModels(said)
             where p != x && runGraph.mutual(x, p) && !pending.contains(where: { $0.0 == p }) && !activeModels.contains(p) {
-                guard budget > 0 else {
+                if let b = budget, b <= 0 {
                     if !warned {
-                        system("Follow-up limit (\(Prefs.followUps)) reached; \(p.agentName) was not given another turn. Press Continue or raise Rounds.")
+                        system("Follow-up limit (\(Prefs.roundLimit ?? 0)) reached; \(p.agentName) was not given another turn. Press Continue or raise Rounds.")
                         warned = true
                     }
                     break
                 }
-                budget -= 1
+                budget = budget.map { $0 - 1 }
                 pending.append((p, x))
                 enqueue([p])
             }
@@ -324,7 +331,7 @@ final class Orchestrator: ObservableObject {
         let g = runGraph
         let mode: TurnMode = (runMode == .edit && g.editor == x) ? .edit : .discuss
         let helpers = g.helpers(of: x)
-        let rounds = max(1, Prefs.followUps)
+        let rounds = Prefs.roundLimit   // nil: no limit
         var said = ""
         var phase = TurnContext.Phase.first
         var combining: [Speaker] = []
@@ -337,7 +344,7 @@ final class Orchestrator: ObservableObject {
                 resume = nil
             } else {
                 guard turnsThisRun < Orchestrator.maxTurnsPerRun else {
-                    system("This message reached the limit of \(Orchestrator.maxTurnsPerRun) turns; stopping here.")
+                    system("This message reached the backstop of \(Orchestrator.maxTurnsPerRun) turns; stopping here. Press Continue to go on.")
                     turnLimitHit = true
                     break
                 }
@@ -365,7 +372,7 @@ final class Orchestrator: ObservableObject {
                 }
             }
             if assigned.isEmpty { break }
-            if briefRounds >= rounds {
+            if let rounds, briefRounds >= rounds {
                 system("Round limit (\(rounds)) reached; \(x.agentName)'s new briefs were not sent. Press Continue or raise Rounds.")
                 break
             }

@@ -3,28 +3,38 @@ import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var o: Orchestrator
+    @AppStorage("showGraph") private var showGraph = true
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 320)
-        } detail: {
-            if o.repo == nil {
-                VStack(spacing: 14) {
-                    Image(systemName: "person.3.sequence").font(.system(size: 44)).foregroundStyle(.secondary)
-                    Text("Open the folder of a paper (a git clone of your Overleaf project).")
-                        .foregroundStyle(.secondary)
-                    Button("Open Paper…") { o.chooseProject() }.keyboardShortcut("o")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ChatView()
+        HSplitView {
+            if showGraph {
+                GraphPane()
+                    .frame(minWidth: 420, idealWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
             }
+            Group {
+                if o.repo == nil {
+                    VStack(spacing: 14) {
+                        Image(systemName: "person.3.sequence").font(.system(size: 44)).foregroundStyle(.secondary)
+                        Text("Open the folder of a paper (a git clone of your Overleaf project).")
+                            .foregroundStyle(.secondary)
+                        Button("Open Paper…") { o.chooseProject() }.keyboardShortcut("o")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ChatView()
+                }
+            }
+            .frame(minWidth: 440, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button { withAnimation { showGraph.toggle() } } label: {
+                    Label("Graph", systemImage: "sidebar.left")
+                }
+                .help(showGraph ? "Hide the interaction graph" : "Show the interaction graph")
+            }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { o.showGraphEditor = true } label: { Label("Graph", systemImage: "point.3.connected.trianglepath.dotted") }
-                    .help("Who talks to whom: edit the interaction graph")
                 Button { o.chooseProject() } label: { Label("Open", systemImage: "folder") }
                     .help("Open another paper")
                 Button { Task { await o.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
@@ -35,80 +45,8 @@ struct ContentView: View {
                     .disabled(!o.isGitRepo || o.running)
             }
         }
-        .sheet(isPresented: $o.showGraphEditor) {
-            GraphEditorSheet(graph: o.graph).environmentObject(o)
-        }
         .navigationTitle(o.repo?.lastPathComponent ?? "Roundtable")
         .navigationSubtitle(o.branch.isEmpty ? "" : "on \(o.branch)")
-    }
-}
-
-struct Sidebar: View {
-    @EnvironmentObject var o: Orchestrator
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(Speaker.agents, id: \.self) { s in row(s) }
-                Button("Edit interaction graph…") { o.showGraphEditor = true }
-                    .buttonStyle(.link)
-            } header: {
-                Text("Participants · \(o.graph.presetLabel)")
-            }
-            if o.repo != nil {
-                Section("Paper") {
-                    if o.texCandidates.isEmpty {
-                        Text("No .tex file with \\documentclass").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Picker("Main file", selection: Binding(get: { o.mainTex }, set: { o.setMainTex($0) })) {
-                            ForEach(o.texCandidates, id: \.self) { Text($0).tag($0) }
-                        }
-                        .labelsHidden()
-                    }
-                    Button("Show DISCUSSION.md") { o.revealDiscussion() }
-                        .buttonStyle(.link)
-                }
-            }
-            if !o.queue.isEmpty {
-                Section("Up next") {
-                    ForEach(o.queue, id: \.self) { s in
-                        Text(s.agentName).foregroundStyle(s.color)
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    /// What a model does in the current graph.
-    private func role(_ s: Speaker) -> String {
-        let g = o.graph
-        guard g.contains(s) else { return "not in the graph" }
-        guard g.reachable.contains(s) else { return "not connected to you" }
-        var parts: [String] = []
-        if g.youChildren.contains(s) {
-            parts.append(g.helpers(of: s).isEmpty ? "answers you" : "leads")
-        } else if let b = g.briefers(of: s).first {
-            parts.append("briefed by \(b.agentName)")
-        } else if let p = g.peers(of: s).first {
-            parts.append("talks with \(p.agentName)")
-        }
-        if g.editor == s { parts.append("may edit") }
-        return parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder
-    private func row(_ s: Speaker) -> some View {
-        let inGraph = o.graph.reachable.contains(s)
-        HStack(alignment: .top) {
-            Circle().fill(s.color.opacity(inGraph ? 1 : 0.3)).frame(width: 9, height: 9).padding(.top, 5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(s.agentName).fontWeight(.medium).foregroundStyle(inGraph ? .primary : .secondary)
-                Text(o.status[s] ?? role(s))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-        }
     }
 }
 
@@ -128,9 +66,9 @@ struct ChatView: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         if o.messages.isEmpty {
-                            Text("No discussion yet. Your message goes to the models connected to You in the interaction graph; @Name sends it to one of them.")
+                            Text("No discussion yet. Your message goes to the models connected to You in the graph on the left; @Name sends it to one of them.")
                                 .foregroundStyle(.secondary).padding(.top, 30)
                         }
                         let current = currentIDs
@@ -153,7 +91,7 @@ struct ChatView: View {
 
 extension ChatView {
     /// Messages shown at full opacity: the newest one and any still streaming
-    /// (Lead-mode workers stream side by side). Everything earlier is dimmed.
+    /// (models briefed in parallel stream side by side). Everything earlier is dimmed.
     var currentIDs: Set<ChatMessage.ID> {
         var ids = Set(o.messages.filter(\.isStreaming).map(\.id))
         if let last = o.messages.last { ids.insert(last.id) }
@@ -175,6 +113,20 @@ struct DimmableRow<Content: View>: View {
     }
 }
 
+struct Avatar: View {
+    let speaker: Speaker
+    let name: String
+    var body: some View {
+        ZStack {
+            Circle().fill(speaker.color.gradient)
+            Text(String(name.prefix(1)).uppercased())
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 28, height: 28)
+    }
+}
+
 struct MessageRow: View {
     @EnvironmentObject var o: Orchestrator
     let message: ChatMessage
@@ -182,47 +134,92 @@ struct MessageRow: View {
     var body: some View {
         if message.speaker == .system {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: message.isError ? "exclamationmark.triangle" : "gearshape")
+                Image(systemName: message.isError ? "exclamationmark.triangle.fill" : "gearshape")
+                    .font(.caption)
                     .foregroundStyle(message.isError ? .orange : .secondary)
                 Text(message.text.hasPrefix("⚠️ ") ? String(message.text.dropFirst(3)) : message.text)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary).textSelection(.enabled)
-                Spacer()
+                Spacer(minLength: 0)
                 if let sha = message.commitSHA {
                     Button("Revert \(sha)") { o.revert(sha) }
                         .controlSize(.small).disabled(o.running)
                 }
             }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.07)))
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+            .padding(.leading, 38)
+        } else if message.speaker == .human {
+            HStack(alignment: .top, spacing: 10) {
+                Spacer(minLength: 48)
+                card
+                Avatar(speaker: .human, name: message.name)
+            }
         } else {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle().fill(message.speaker.color).frame(width: 8, height: 8)
-                    Text(message.name).fontWeight(.semibold).foregroundStyle(message.speaker.color)
-                    if message.mode == .edit {
-                        Text("EDIT").font(.caption2.bold()).padding(.horizontal, 4)
-                            .background(Capsule().fill(Color.orange.opacity(0.2)))
-                    }
-                    Text(message.date, style: .time).font(.caption).foregroundStyle(.tertiary)
-                    if message.isStreaming { ProgressView().controlSize(.mini) }
-                }
-                if message.text.isEmpty && message.isStreaming {
-                    Text(message.activity.map { "… \($0)" } ?? "…").foregroundStyle(.secondary).italic()
-                } else {
-                    Text(markdown(message.text))
-                        .textSelection(.enabled)
-                        .foregroundStyle(message.isError ? Color.orange : Color.primary)
-                    if message.isStreaming, let a = message.activity {
-                        Text("… \(a)").font(.caption).foregroundStyle(.secondary).italic()
-                    }
+            HStack(alignment: .top, spacing: 10) {
+                Avatar(speaker: message.speaker, name: message.name)
+                card
+                Spacer(minLength: 24)
+            }
+        }
+    }
+
+    private var card: some View {
+        let c = message.speaker.color
+        let isHuman = message.speaker == .human
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(message.name).fontWeight(.semibold).foregroundStyle(c)
+                if message.mode == .edit { badge("EDIT", .orange) }
+                ForEach(handoffs, id: \.self) { h in badge(h, .secondary) }
+                Text(message.date, style: .time).font(.caption).foregroundStyle(.tertiary)
+                if message.isStreaming { ProgressView().controlSize(.mini) }
+            }
+            if message.text.isEmpty && message.isStreaming {
+                Text(message.activity.map { "… \($0)" } ?? "…").foregroundStyle(.secondary).italic()
+            } else {
+                Text(markdown(message.text))
+                    .textSelection(.enabled)
+                    .lineSpacing(2)
+                    .foregroundStyle(message.isError ? Color.orange : Color.primary)
+                if message.isStreaming, let a = message.activity {
+                    Text("… \(a)").font(.caption).foregroundStyle(.secondary).italic()
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8)
-                .fill(message.speaker.color.opacity(message.speaker == .human ? 0.10 : 0.06)))
         }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(c.opacity(isHuman ? 0.13 : 0.07)))
+        .overlay(alignment: .leading) {
+            if !isHuman {
+                UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12)
+                    .fill(c.opacity(0.8)).frame(width: 3)
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.opacity(message.isStreaming ? 0.6 : 0.15), lineWidth: 1))
+    }
+
+    private func badge(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.caption2.weight(.semibold))
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(color.opacity(0.15)))
+            .foregroundStyle(color == .secondary ? Color.secondary : color)
+    }
+
+    /// "→ Gemini, Qwen" for briefs this message sends, "↩ Claude" for a reply to a briefer.
+    private var handoffs: [String] {
+        guard message.speaker.isAgent else { return [] }
+        let g = o.graph
+        var targets: [Speaker] = []
+        for (s, _) in Orchestrator.briefs(in: message.text) where s != message.speaker && !targets.contains(s) {
+            targets.append(s)
+        }
+        let repliesTo = targets.filter { g.has($0, message.speaker) && !g.has(message.speaker, $0) }
+        let briefs = targets.filter { !repliesTo.contains($0) }
+        var out: [String] = []
+        if !briefs.isEmpty { out.append("→ " + briefs.map(\.agentName).joined(separator: ", ")) }
+        if !repliesTo.isEmpty { out.append("↩ " + repliesTo.map(\.agentName).joined(separator: ", ")) }
+        return out
     }
 
     private func markdown(_ s: String) -> AttributedString {
@@ -235,7 +232,6 @@ struct Composer: View {
     @EnvironmentObject var o: Orchestrator
     @State private var draft = ""
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
-    @AppStorage("followUps") private var followUps = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -245,31 +241,25 @@ struct Composer: View {
                         .buttonStyle(.bordered).controlSize(.small)
                 }
                 Spacer()
-                Button { o.showGraphEditor = true } label: {
-                    Label(o.graph.presetLabel, systemImage: "point.3.connected.trianglepath.dotted")
-                }
-                .controlSize(.small)
-                .help("Who talks to whom. Click to edit the interaction graph.")
-                Stepper("Rounds: \(max(1, followUps))", value: $followUps, in: 1...8)
-                    .controlSize(.small)
-                    .help("Per loop: how many rounds of briefs a model may send, and how many extra turns @mentions may start in a conversation")
                 Picker("", selection: $modeRaw) {
-                    ForEach(TurnMode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+                    Label("Discuss", systemImage: "bubble.left.and.bubble.right").tag(TurnMode.discuss.rawValue)
+                    Label("Edit", systemImage: "pencil").tag(TurnMode.edit.rawValue)
                 }
-                .pickerStyle(.segmented).frame(width: 150).labelsHidden()
-                .help("Discuss: models read only. Edit: models may edit .tex/.bib; the app compiles and commits.")
+                .pickerStyle(.segmented).frame(width: 170).labelsHidden()
+                .help("Discuss: models read only. Edit: the block marked May edit files edits .tex/.bib; the app compiles and commits.")
             }
             HStack(alignment: .bottom, spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $draft)
                         .font(.body)
-                        .frame(minHeight: 54, maxHeight: 140)
+                        .frame(height: 76)
                         .scrollContentBackground(.hidden)
-                        .padding(4)
-                        .background(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
                     if draft.isEmpty {
                         Text("Message the group… (⌘↩ to send)")
-                            .foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 8)
+                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 10)
                             .allowsHitTesting(false)
                     }
                 }
@@ -293,11 +283,12 @@ struct Composer: View {
                 .frame(width: 96)
             }
             if TurnMode(rawValue: modeRaw) == .edit {
-                Text(o.graph.editor.map { "Edit mode: \($0.agentName) may edit .tex and .bib files; the others read. Each edit turn is compiled and committed under the model's name." } ?? "Edit mode: no model may edit files. Choose one in the interaction graph (May edit files).")
+                Text(o.graph.editor.map { "Edit mode: \($0.agentName) may edit .tex and .bib files; the others read. Each edit turn is compiled and committed under the model's name." } ?? "Edit mode: no model may edit files. Select a block in the graph and tick May edit files.")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
         .padding(12)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     /// Quick @mentions for the models that get the human's messages.

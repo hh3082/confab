@@ -9,8 +9,9 @@ struct RoundtableApp: App {
         WindowGroup("Roundtable") {
             ContentView()
                 .environmentObject(orchestrator)
-                .frame(minWidth: 820, minHeight: 560)
+                .frame(minWidth: 880, minHeight: 640)
         }
+        .defaultSize(width: 1320, height: 860)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Open Paper…") { orchestrator.chooseProject() }
@@ -26,7 +27,10 @@ struct RoundtableApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        // ROUNDTABLE_NO_ACTIVATE: open in the background without taking focus (layout checks).
+        if ProcessInfo.processInfo.environment["ROUNDTABLE_NO_ACTIVATE"] == nil {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
