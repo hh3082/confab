@@ -330,6 +330,8 @@ private struct MessageField: NSViewRepresentable {
         tv.isAutomaticDataDetectionEnabled = false
         tv.isAutomaticLinkDetectionEnabled = false
         tv.smartInsertDeleteEnabled = false   // no spaces added or removed around pasted text
+        tv.inlinePredictionType = .no         // accepted predictions would insert text into LaTeX
+        if #available(macOS 15, *) { tv.mathExpressionCompletionType = .no }
         tv.drawsBackground = false
         tv.focusRingType = .none
         let attrs = MessageField.attributes
@@ -366,14 +368,17 @@ private struct MessageField: NSViewRepresentable {
         if tv.isEditable != enabled {
             tv.isEditable = enabled
             tv.isSelectable = enabled
+            if !enabled, tv.window?.firstResponder === tv { tv.window?.makeFirstResponder(nil) }
         }
         // The draft changed elsewhere (Send cleared it, a chip appended to it).
         if tv.string != text { c.apply(text, to: tv) }
         if focusRequest != c.lastFocusRequest {
             c.lastFocusRequest = focusRequest
-            DispatchQueue.main.async { [weak tv] in
-                guard let tv, let w = tv.window else { return }
-                w.makeFirstResponder(tv)
+            if enabled {
+                DispatchQueue.main.async { [weak tv] in
+                    guard let tv, tv.isEditable, let w = tv.window else { return }
+                    w.makeFirstResponder(tv)
+                }
             }
         }
     }

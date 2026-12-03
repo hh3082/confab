@@ -197,12 +197,14 @@ struct TranscriptColumn: View {
         if let p = previous, abs(g.viewport - p.viewport) >= 0.5 { scrollMemo.resized = Date() }
         let gap = g.top + g.height - g.viewport
         let now: Bool
-        if gap <= Self.followSlack {
-            now = true
-        } else if let p = previous, g.top > p.top + 0.5,
-                  // A resize reports one or two offsets that bounce before settling at the bottom.
-                  Date().timeIntervalSince(scrollMemo.resized) > 0.5 {
+        // A resize reports one or two offsets that bounce before settling at the bottom.
+        let settled = Date().timeIntervalSince(scrollMemo.resized) > 0.5
+        if let p = previous, g.top > p.top + 0.5, abs(g.height - p.height) < 0.5, gap > 1, settled {
+            // Any upward scroll with unchanged content stops the follow, even a small one made
+            // between two streamed chunks; the slack below applies only to returning.
             now = false
+        } else if gap <= Self.followSlack {
+            now = true
         } else {
             return
         }
@@ -315,6 +317,7 @@ struct MessageRow: View, Equatable {
     /// An error body stays at 0.92: danger at 0.70 would be about 3.9:1 on paper.bg.
     private var bodyOpacity: Double { faded ? (message.isError ? 0.92 : 0.70) : 1 }
     private var headerOpacity: Double { faded ? 0.92 : 1 }
+    private var ruleOpacity: Double { faded ? 0.70 : 1 }
     private var size: Double { min(max(textSize, 12), 18) }
     /// Opacity changes fade over 0.15 s (none under Reduce Motion); scoped to opacity only.
     private var fade: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.15) }
@@ -351,7 +354,7 @@ struct MessageRow: View, Equatable {
             RoundedRectangle(cornerRadius: 1, style: .continuous)
                 .fill(message.speaker.ink)
                 .frame(width: 2)
-                .animation(fade) { $0.opacity(bodyOpacity) }
+                .animation(fade) { $0.opacity(ruleOpacity) }
             VStack(alignment: .leading, spacing: 6) {
                 header.animation(fade) { $0.opacity(headerOpacity) }
                 messageBody.animation(fade) { $0.opacity(bodyOpacity) }
@@ -380,7 +383,7 @@ struct MessageRow: View, Equatable {
                 Theme.paperSurface
                 Speaker.human.ink
                     .frame(width: 3)
-                    .animation(fade) { $0.opacity(bodyOpacity) }
+                    .animation(fade) { $0.opacity(ruleOpacity) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }

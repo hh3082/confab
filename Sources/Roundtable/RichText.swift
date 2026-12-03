@@ -694,9 +694,8 @@ enum RichText {
     /// Bottom padding of a display-math or code box: 8 pt, plus the height of a horizontal
     /// scroller when scroll bars take space (legacy style, as with "Show scroll bars: Always"),
     /// so the scroller never covers the last line.
-    static func boxBottomInset(legacyScrollers: Bool) -> CGFloat {
-        8 + (legacyScrollers ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0)
-    }
+    /// On current macOS the legacy scroller already sits below the text, so both styles get 8.
+    static func boxBottomInset(legacyScrollers: Bool) -> CGFloat { 8 }
 
     // MARK: Self-checks
 
@@ -1208,8 +1207,7 @@ extension RichText {
         if ProseStyle(size: 14, messageFont: "other") != serif { fails.append("unknown messageFont is not serif") }
 
         // Review 10: a legacy scroller gets its own room below the last line.
-        if boxBottomInset(legacyScrollers: false) != 8
-            || boxBottomInset(legacyScrollers: true) < 8 + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) {
+        if boxBottomInset(legacyScrollers: false) != 8 || boxBottomInset(legacyScrollers: true) != 8 {
             fails.append("box bottom inset")
         }
 

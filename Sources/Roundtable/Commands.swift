@@ -105,7 +105,9 @@ struct AppCommands: Commands {
     /// transcript holds focus (a read-only field editor), the transcript scrolls to the latest
     /// message.
     @MainActor static func jumpToLatest(_ ws: WindowState, firstResponder: NSResponder?) {
-        if let tv = firstResponder as? NSTextView, tv.isEditable {
+        // ⌘↓ typed in a text field moves its cursor, as it would without the menu item; the
+        // item chosen with the mouse scrolls the transcript.
+        if let tv = firstResponder as? NSTextView, tv.isEditable, NSApp.currentEvent?.type == .keyDown {
             tv.moveToEndOfDocument(nil)
         } else {
             ws.jumpRequest += 1
