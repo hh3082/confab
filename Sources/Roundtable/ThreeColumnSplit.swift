@@ -16,18 +16,18 @@ final class RoundtableSplitController: NSSplitViewController {
     static let autosave = "RoundtableColumns"
     static let graphWidth: CGFloat = 440
     static let composerWidth: CGFloat = 300
-    private var placed = false
+    /// Set before the autosave name is assigned: NSSplitView writes its autosave entry during
+    /// the first layout, so the entry cannot be checked later.
+    var needsInitialPlacement = false
     private var observer: NSObjectProtocol?
 
     override func viewDidLayout() {
         super.viewDidLayout()
         // First launch (no saved widths): place the dividers once the split view has the
         // window's real width.
-        guard !placed, splitView.bounds.width > 800 else { return }
-        placed = true
-        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.autosave)") == nil {
-            DispatchQueue.main.async { [weak self] in self?.reset() }
-        }
+        guard needsInitialPlacement, splitView.bounds.width > 800 else { return }
+        needsInitialPlacement = false
+        DispatchQueue.main.async { [weak self] in self?.reset() }
     }
 
     override func viewDidAppear() {
@@ -41,7 +41,7 @@ final class RoundtableSplitController: NSSplitViewController {
 
     func reset() {
         let sv = splitView
-        guard sv.subviews.count == 3 else { return }
+        guard splitViewItems.count == 3, sv.bounds.width > 0 else { return }
         let graphShown = !(splitViewItems.first?.isCollapsed ?? false)
         if graphShown { sv.setPosition(Self.graphWidth, ofDividerAt: 0) }
         sv.setPosition(sv.bounds.width - Self.composerWidth - sv.dividerThickness, ofDividerAt: 1)
@@ -81,6 +81,8 @@ struct ThreeColumnSplit<L: View, C: View, R: View>: NSViewControllerRepresentabl
         let ri = NSSplitViewItem(viewController: r)
         ri.minimumThickness = 260; ri.maximumThickness = 440; ri.holdingPriority = .init(270)
         [li, ci, ri].forEach(vc.addSplitViewItem)
+        vc.needsInitialPlacement =
+            UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(RoundtableSplitController.autosave)") == nil
         sv.autosaveName = RoundtableSplitController.autosave
         sv.onDoubleClickDivider = { [weak vc] in vc?.reset() }
         li.isCollapsed = !showLeft
