@@ -1,0 +1,306 @@
+import SwiftUI
+import AppKit
+
+struct ContentView: View {
+    @EnvironmentObject var o: Orchestrator
+
+    var body: some View {
+        NavigationSplitView {
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 320)
+        } detail: {
+            if o.repo == nil {
+                VStack(spacing: 14) {
+                    Image(systemName: "person.3.sequence").font(.system(size: 44)).foregroundStyle(.secondary)
+                    Text("Open the folder of a paper (a git clone of your Overleaf project).")
+                        .foregroundStyle(.secondary)
+                    Button("Open Paper…") { o.chooseProject() }.keyboardShortcut("o")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ChatView()
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { o.chooseProject() } label: { Label("Open", systemImage: "folder") }
+                    .help("Open another paper")
+                Button { Task { await o.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
+                    .help("git pull --rebase from Overleaf")
+                    .disabled(!o.isGitRepo || o.running)
+                Button { o.syncAndPush() } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                    .help("Commit DISCUSSION.md, pull --rebase, then push after you confirm")
+                    .disabled(!o.isGitRepo || o.running)
+            }
+        }
+        .navigationTitle(o.repo?.lastPathComponent ?? "Roundtable")
+        .navigationSubtitle(o.branch.isEmpty ? "" : "on \(o.branch)")
+    }
+}
+
+struct Sidebar: View {
+    @EnvironmentObject var o: Orchestrator
+    @AppStorage("enabled.claude") var claudeOn = true
+    @AppStorage("enabled.gemini") var geminiOn = true
+    @AppStorage("enabled.mistral") var mistralOn = true
+
+    var body: some View {
+        List {
+            Section("Participants") {
+                row(.claude, $claudeOn)
+                row(.gemini, $geminiOn)
+                row(.mistral, $mistralOn)
+            }
+            if o.repo != nil {
+                Section("Paper") {
+                    if o.texCandidates.isEmpty {
+                        Text("No .tex file with \\documentclass").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Main file", selection: Binding(get: { o.mainTex }, set: { o.setMainTex($0) })) {
+                            ForEach(o.texCandidates, id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                    }
+                    Button("Show DISCUSSION.md") { o.revealDiscussion() }
+                        .buttonStyle(.link)
+                }
+            }
+            if !o.queue.isEmpty {
+                Section("Up next") {
+                    ForEach(o.queue, id: \.self) { s in
+                        Text(s.agentName).foregroundStyle(s.color)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    @ViewBuilder
+    private func row(_ s: Speaker, _ on: Binding<Bool>) -> some View {
+        HStack(alignment: .top) {
+            Circle().fill(s.color).frame(width: 9, height: 9).padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(s.agentName).fontWeight(.medium)
+                Text(o.status[s] ?? (on.wrappedValue ? "idle" : "off"))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: on).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+        }
+    }
+}
+
+struct ChatView: View {
+    @EnvironmentObject var o: Orchestrator
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let b = o.banner {
+                HStack {
+                    Text(b).font(.callout).lineLimit(2)
+                    Spacer()
+                    Button { o.banner = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                }
+                .padding(8)
+                .background(.yellow.opacity(0.15))
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if o.messages.isEmpty {
+                            Text("No discussion yet. Ask a question below; @Claude, @Gemini or @Mistral address one model, and no mention addresses everyone.")
+                                .foregroundStyle(.secondary).padding(.top, 30)
+                        }
+                        ForEach(o.messages) { m in
+                            MessageRow(message: m).id(m.id)
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .padding(16)
+                }
+                .onChange(of: o.messages.count) { _, _ in withAnimation { proxy.scrollTo("bottom") } }
+                .onChange(of: o.messages.last?.text) { _, _ in proxy.scrollTo("bottom") }
+                .onAppear { proxy.scrollTo("bottom") }
+            }
+            Divider()
+            Composer()
+        }
+    }
+}
+
+struct MessageRow: View {
+    @EnvironmentObject var o: Orchestrator
+    let message: ChatMessage
+
+    var body: some View {
+        if message.speaker == .system {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: message.isError ? "exclamationmark.triangle" : "gearshape")
+                    .foregroundStyle(message.isError ? .orange : .secondary)
+                Text(message.text.hasPrefix("⚠️ ") ? String(message.text.dropFirst(3)) : message.text)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                Spacer()
+                if let sha = message.commitSHA {
+                    Button("Revert \(sha)") { o.revert(sha) }
+                        .controlSize(.small).disabled(o.running)
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.07)))
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(message.speaker.color).frame(width: 8, height: 8)
+                    Text(message.name).fontWeight(.semibold).foregroundStyle(message.speaker.color)
+                    if message.mode == .edit {
+                        Text("EDIT").font(.caption2.bold()).padding(.horizontal, 4)
+                            .background(Capsule().fill(Color.orange.opacity(0.2)))
+                    }
+                    Text(message.date, style: .time).font(.caption).foregroundStyle(.tertiary)
+                    if message.isStreaming { ProgressView().controlSize(.mini) }
+                }
+                if message.text.isEmpty && message.isStreaming {
+                    Text(message.activity.map { "… \($0)" } ?? "…").foregroundStyle(.secondary).italic()
+                } else {
+                    Text(markdown(message.text))
+                        .textSelection(.enabled)
+                        .foregroundStyle(message.isError ? Color.orange : Color.primary)
+                    if message.isStreaming, let a = message.activity {
+                        Text("… \(a)").font(.caption).foregroundStyle(.secondary).italic()
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(message.speaker.color.opacity(message.speaker == .human ? 0.10 : 0.06)))
+        }
+    }
+
+    private func markdown(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(s)
+    }
+}
+
+struct Composer: View {
+    @EnvironmentObject var o: Orchestrator
+    @State private var draft = ""
+    @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
+    @AppStorage("followUps") private var followUps = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(["@Claude", "@Gemini", "@Mistral", "@all"], id: \.self) { tag in
+                    Button(tag) { draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + tag + " " }
+                        .buttonStyle(.bordered).controlSize(.small)
+                }
+                Spacer()
+                Stepper("Follow-ups: \(followUps)", value: $followUps, in: 0...8)
+                    .controlSize(.small)
+                    .help("How many extra turns the models may trigger by @mentioning each other")
+                Picker("", selection: $modeRaw) {
+                    ForEach(TurnMode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented).frame(width: 150).labelsHidden()
+                .help("Discuss: models read only. Edit: models may edit .tex/.bib; the app compiles and commits.")
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $draft)
+                        .font(.body)
+                        .frame(minHeight: 54, maxHeight: 140)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .background(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                    if draft.isEmpty {
+                        Text("Message the group… (⌘↩ to send)")
+                            .foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                VStack(spacing: 6) {
+                    if o.running {
+                        Button(role: .destructive) { o.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                            .keyboardShortcut(".", modifiers: .command)
+                    } else {
+                        Button {
+                            o.send(draft, mode: TurnMode(rawValue: modeRaw) ?? .discuss)
+                            draft = ""
+                        } label: { Label("Send", systemImage: "paperplane.fill") }
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Continue") { o.continueDiscussion() }
+                            .help("Let the models keep talking without a new message from you")
+                            .disabled(o.messages.isEmpty)
+                    }
+                }
+                .frame(width: 96)
+            }
+            if TurnMode(rawValue: modeRaw) == .edit {
+                Text("Edit mode: addressed models may edit .tex and .bib files. Each edit turn is compiled and committed under the model's name.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("humanName") var humanName = ""
+    @AppStorage("model.claude") var claudeModel = ""
+    @AppStorage("model.gemini") var geminiModel = ""
+    @AppStorage("extraArgs.claude") var claudeArgs = ""
+    @AppStorage("extraArgs.gemini") var geminiArgs = ""
+    @AppStorage("extraArgs.mistral") var mistralArgs = ""
+    @AppStorage("groundRules") var groundRules = ""
+    @AppStorage("transcriptLimit") var transcriptLimit = 80_000
+    @State private var mistralKey = Keychain.get(account: "mistral-api-key") ?? ""
+    @State private var savedKey = false
+
+    var body: some View {
+        TabView {
+            Form {
+                TextField("Your name", text: $humanName, prompt: Text("Harsha"))
+                Section("Claude (Claude Code CLI, your Anthropic subscription)") {
+                    TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
+                    TextField("Extra arguments", text: $claudeArgs)
+                }
+                Section("Gemini (Gemini CLI, your Google login)") {
+                    TextField("Model", text: $geminiModel, prompt: Text("default (e.g. gemini-2.5-pro)"))
+                    TextField("Extra arguments", text: $geminiArgs)
+                }
+                Section("Mistral (Mistral Vibe CLI)") {
+                    Text("Vibe uses its own login or the model in ~/.vibe/config.toml. An API key stored here is passed to Vibe as MISTRAL_API_KEY.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        SecureField("Mistral API key (optional)", text: $mistralKey)
+                        Button(savedKey ? "Saved" : "Save to Keychain") {
+                            Keychain.set(mistralKey, account: "mistral-api-key"); savedKey = true
+                        }
+                    }
+                    TextField("Extra arguments", text: $mistralArgs)
+                }
+                Stepper("Transcript sent per turn: \(transcriptLimit / 1000)k characters",
+                        value: $transcriptLimit, in: 20_000...400_000, step: 20_000)
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("Participants", systemImage: "person.3") }
+
+            VStack(alignment: .leading) {
+                Text("Ground rules sent to every model on every turn.").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: Binding(get: { groundRules.isEmpty ? Prefs.defaultGroundRules : groundRules },
+                                         set: { groundRules = $0 }))
+                    .font(.system(.body, design: .monospaced))
+                Button("Restore default") { groundRules = "" }
+            }
+            .padding()
+            .tabItem { Label("Ground rules", systemImage: "list.bullet.rectangle") }
+        }
+        .frame(width: 560, height: 520)
+    }
+}
