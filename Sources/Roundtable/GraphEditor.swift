@@ -42,7 +42,6 @@ struct GraphColumn: View {
                 .onChange(of: o.graph.nodes.count) { _, _ in o.graph = o.graph.centered() }
                 ScrollView { details }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if o.repo != nil { paperRow }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
@@ -116,11 +115,108 @@ struct GraphColumn: View {
             } else {
                 plan(g)
             }
+            if o.repo != nil {
+                Rectangle().fill(Theme.hairline).frame(height: 0.5).padding(.vertical, 4)
+                documentsSection
+                focusSection
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(roundLimit)   // refresh the plan when the limit changes
+    }
+
+    // MARK: Documents and focus files
+
+    private var documentsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Documents")
+            if o.documents.isEmpty {
+                Text("No .tex file with \\documentclass in this folder.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.ink2)
+            } else {
+                ForEach(o.documents) { d in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Toggle("Compile \(d.path)", isOn: Binding(get: { o.compiled.contains(d.path) },
+                                                                  set: { o.setCompiled(d.path, $0) }))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .help("Compile \(d.path) after an edit turn that changes it or a file it uses")
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(d.path)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Theme.ink1)
+                            Text(Self.usesSummary(d))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.ink3)
+                                .lineLimit(2)
+                                .help(d.uses.joined(separator: "\n"))
+                        }
+                    }
+                }
+                Text("Checked documents compile after an edit turn that changes them or a file they use.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    static func usesSummary(_ d: PaperDocument) -> String {
+        guard !d.uses.isEmpty else { return "uses no other files" }
+        let shown = d.uses.prefix(4).joined(separator: ", ")
+        return d.uses.count > 4 ? "uses \(shown) and \(d.uses.count - 4) more" : "uses \(shown)"
+    }
+
+    private var focusSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center) {
+                sectionTitle("Focus files")
+                Spacer(minLength: 8)
+                Menu {
+                    ForEach(o.focusCandidates, id: \.self) { f in
+                        Toggle(f, isOn: Binding(get: { o.focus.contains(f) }, set: { _ in o.toggleFocus(f) }))
+                    }
+                } label: { Text("Choose") }
+                    .menuStyle(.button)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .menuIndicator(.visible)
+                    .tint(nil)
+                    .fixedSize()
+                    .help("Files the models are told to concentrate on")
+            }
+            if o.focus.isEmpty {
+                Text("None. The models read the whole folder and decide what to open.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                FlowLayout(spacing: 6) {
+                    ForEach(o.focus, id: \.self) { f in
+                        HStack(spacing: 4) {
+                            Text(f)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(Theme.ink1)
+                                .lineLimit(1)
+                            Button { o.toggleFocus(f) } label: {
+                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(Theme.ink3)
+                            .help("Remove \(f) from the focus files")
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Capsule().fill(Theme.noteBG))
+                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 0.5))
+                    }
+                }
+            }
+        }
+        .padding(.top, 4)
     }
 
     private func hintRow(_ text: String) -> some View {
@@ -253,36 +349,6 @@ struct GraphColumn: View {
         return a + arrow + b
     }
 
-    // MARK: Paper row (6d)
-
-    private var paperRow: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.ink2)
-            if o.texCandidates.isEmpty {
-                Text("No .tex file with \\documentclass")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.ink2)
-            } else {
-                ValueMenu(title: nil, value: (o.mainTex as NSString).lastPathComponent) {
-                    Picker("Main file", selection: Binding(get: { o.mainTex }, set: { o.setMainTex($0) })) {
-                        ForEach(o.texCandidates, id: \.self) { Text($0).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-                .fixedSize()
-                .help(o.mainTex)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: BoardTransform.paperRowHeight)
-        .frame(maxWidth: .infinity)
-        .background(Theme.paperBand)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 0.5) }
-    }
 }
 
 /// The outlined, hue-free "edits" tag in the details header.

@@ -28,6 +28,19 @@ enum Main {
             for f in fails.prefix(10) { print("FAIL: \(f)") }
             exit(fails.isEmpty ? 0 : 1)
         }
+        if args.contains("--check-docs") {
+            let fails = ProjectScan.selfCheck()
+            print("documents self-check: \(fails.count) failures")
+            for f in fails { print("FAIL: \(f)") }
+            exit(fails.isEmpty ? 0 : 1)
+        }
+        if let i = args.firstIndex(of: "--docs"), i + 1 < args.count {
+            // List a project's documents and the files each uses.
+            for d in ProjectScan.documents(in: URL(fileURLWithPath: args[i + 1])) {
+                print("\(d.path): \(d.uses.isEmpty ? "(no other files)" : d.uses.joined(separator: ", "))")
+            }
+            exit(0)
+        }
         if args.contains("--check-render") {
             let fails = RichText.renderSelfCheck()
             print("render self-check: \(fails.count) failures")
@@ -53,7 +66,7 @@ enum Main {
             Task { @MainActor in
                 Orchestrator.headless = true
                 Orchestrator.simulate = simulate
-                let o = Orchestrator(autoOpen: false)
+                let o = Orchestrator()
                 if let graphArg {
                     let models = simulate || o.graph.models.count < 2 ? Speaker.agents : o.graph.models
                     guard let g = InteractionGraph.parse(graphArg, models: models) else {
@@ -79,7 +92,10 @@ enum Main {
                     print(o.graph.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
                     exit(0)
                 }
+                let override = o.graph
                 await o.open(repo)
+                // open() loads the project's saved graph; a --graph argument wins over it.
+                if graphArg != nil { o.graph = override }
                 if message == "--continue" { o.continueDiscussion() } else { o.send(message, mode: mode) }
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 while o.running || o.messages.last?.speaker == .human { try? await Task.sleep(nanoseconds: 200_000_000) }

@@ -16,8 +16,12 @@ import AppKit
 /// stale disabled state would swallow ⌘↩, ⌘. or ⌘↓. Each action checks its own condition
 /// instead and does nothing when it does not hold.
 struct AppCommands: Commands {
-    @ObservedObject var o: Orchestrator
-    @ObservedObject var ws: WindowState
+    @ObservedObject var appearance: AppAppearance
+    /// The front window's project and window state; nil when no project window is in front.
+    /// Each window has its own, so the menus always act on the window you are looking at.
+    @FocusedObject private var o: Orchestrator?
+    @FocusedObject private var ws: WindowState?
+    @Environment(\.openWindow) private var openWindow
 
     @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
     /// 0 means no limit. The same default as every other @AppStorage("roundLimit").
@@ -32,17 +36,27 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("Open Paper…") { o.chooseProject() }
+            Button("Open Paper…") { openPaper() }
                 .keyboardShortcut("o")
+            Menu("Open Recent") {
+                let recent = Prefs.recentProjects
+                ForEach(recent, id: \.self) { p in
+                    Button(AppCommands.recentLabel(p, among: recent)) { openProject(URL(fileURLWithPath: p)) }
+                }
+                if !recent.isEmpty { Divider() }
+                Button("Clear Menu") { Prefs.clearRecent() }
+            }
         }
 
         CommandMenu("Message") {
             // Send needs a non-blank draft, an open paper and no run (ComposerActions.send checks).
-            Button("Send") { ComposerActions.send(o, ws, mode: TurnMode(rawValue: modeRaw) ?? .discuss) }
+            Button("Send") {
+                if let o, let ws { ComposerActions.send(o, ws, mode: TurnMode(rawValue: modeRaw) ?? .discuss) }
+            }
                 .keyboardShortcut(.return, modifiers: .command)
-            Button("Continue") { ComposerActions.continueDiscussion(o) }
+            Button("Continue") { if let o { ComposerActions.continueDiscussion(o) } }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-            Button("Stop") { ComposerActions.stop(o) }
+            Button("Stop") { if let o { ComposerActions.stop(o) } }
                 .keyboardShortcut(".", modifiers: .command)
             Divider()
             Toggle("Discuss", isOn: modeBinding(.discuss))
@@ -50,9 +64,11 @@ struct AppCommands: Commands {
             Toggle("Edit", isOn: modeBinding(.edit))
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             Divider()
-            Button("Focus Message Field") { ws.focusRequest += 1 }
+            Button("Focus Message Field") { ws?.focusRequest += 1 }
                 .keyboardShortcut("l")
-            Button("Jump to Latest") { AppCommands.jumpToLatest(ws, firstResponder: NSApp.keyWindow?.firstResponder) }
+            Button("Jump to Latest") {
+                if let ws { AppCommands.jumpToLatest(ws, firstResponder: NSApp.keyWindow?.firstResponder) }
+            }
                 .keyboardShortcut(.downArrow, modifiers: .command)
         }
 
@@ -60,7 +76,7 @@ struct AppCommands: Commands {
             Menu("Presets") {
                 Toggle("Round: everyone replies in turn", isOn: presetBinding(.round))
                 Menu("Lead") {
-                    ForEach(o.presetModels, id: \.self) { m in
+                    ForEach(o?.presetModels ?? Speaker.agents, id: \.self) { m in
                         Toggle(m.agentName, isOn: presetBinding(.lead(m)))
                     }
                 }
@@ -76,7 +92,7 @@ struct AppCommands: Commands {
                 .labelsHidden()
             }
             Divider()
-            Button("Remove All Arrows") { o.graph.edges.removeAll() }
+            Button("Remove All Arrows") { o?.graph.edges.removeAll() }
         }
 
         CommandGroup(after: .sidebar) {
@@ -85,7 +101,7 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
             Toggle("Dim Earlier Messages", isOn: $dimEarlier)
-            Picker("Appearance", selection: $ws.appearance) {
+            Picker("Appearance", selection: $appearance.choice) {
                 ForEach(AppearanceChoice.allCases) { a in Text(a.label).tag(a) }
             }
             Divider()
@@ -125,7 +141,25 @@ struct AppCommands: Commands {
     /// Checked when the graph matches `p`. The `if on` guard keeps a click on the checked item
     /// from rebuilding the graph and losing block positions.
     private func presetBinding(_ p: InteractionGraph.Preset) -> Binding<Bool> {
-        Binding(get: { o.graph.preset == p }, set: { on in if on { o.applyPreset(p) } })
+        Binding(get: { o?.graph.preset == p }, set: { on in if on { o?.applyPreset(p) } })
+    }
+
+    /// Open Paper: in the front window if it is empty, otherwise in a new tab.
+    private func openPaper() {
+        if let o { o.chooseProject() } else if let url = Orchestrator.choosePaperFolder() { openWindow(value: url.path) }
+    }
+
+    private func openProject(_ url: URL) {
+        if let open = o?.requestOpen { open(url) } else { openWindow(value: url.path) }
+    }
+
+    /// The folder name, with its parent folder when two recent projects share a name.
+    static func recentLabel(_ path: String, among all: [String]) -> String {
+        let name = (path as NSString).lastPathComponent
+        let same = all.filter { ($0 as NSString).lastPathComponent == name }.count
+        guard same > 1 else { return name }
+        let parent = ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
+        return "\(name) — \(parent)"
     }
 
     private func clampedSize(_ v: Double) -> Double {

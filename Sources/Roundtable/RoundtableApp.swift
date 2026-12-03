@@ -3,18 +3,19 @@ import AppKit
 
 struct RoundtableApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var orchestrator = Orchestrator()
-    @StateObject private var windowState = WindowState()
+    @StateObject private var appearance = AppAppearance()
 
     var body: some Scene {
-        WindowGroup("Roundtable") {
-            ContentView()
-                .environmentObject(orchestrator)
-                .environmentObject(windowState)
+        // One window per project; the value is the project's folder path. macOS restores the
+        // windows (and their projects) at launch, and opening a project that is already open
+        // brings its window forward.
+        WindowGroup("Roundtable", for: String.self) { $path in
+            ProjectWindow(path: $path)
+                .environmentObject(appearance)
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .defaultSize(RoundtableApp.testWindowSize ?? CGSize(width: 1440, height: 900))
-        .commands { AppCommands(o: orchestrator, ws: windowState) }
+        .commands { AppCommands(appearance: appearance) }
         Settings {
             SettingsView()
         }

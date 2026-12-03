@@ -260,11 +260,11 @@ struct InteractionGraph: Codable, Equatable {
 
     static let defaultsKey = "graph"
 
-    static func load() -> InteractionGraph {
-        if let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let g = try? JSONDecoder().decode(InteractionGraph.self, from: data) {
-            return g.normalized().centered()
-        }
+    /// The graph for a project: its own saved graph, else the graph used last (in any project),
+    /// else one built from the old Round/Lead choice.
+    static func load(for repo: URL? = nil) -> InteractionGraph {
+        if let repo, let g = decode(UserDefaults.standard.data(forKey: "\(defaultsKey).\(repo.path)")) { return g }
+        if let g = decode(UserDefaults.standard.data(forKey: defaultsKey)) { return g }
         // First run with graphs: carry over the old Round/Lead choice and the enabled models.
         let on = Speaker.agents.filter { Prefs.enabled($0) }
         let ms = on.isEmpty ? [Speaker.claude] : on
@@ -274,8 +274,17 @@ struct InteractionGraph: Codable, Equatable {
         return make(.round, models: ms)
     }
 
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: InteractionGraph.defaultsKey) }
+    private static func decode(_ data: Data?) -> InteractionGraph? {
+        guard let data, let g = try? JSONDecoder().decode(InteractionGraph.self, from: data) else { return nil }
+        return g.normalized().centered()
+    }
+
+    /// Saves the graph for the project and as the graph used last (the starting graph of a
+    /// project that has none yet).
+    func save(for repo: URL? = nil) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        if let repo { UserDefaults.standard.set(data, forKey: "\(InteractionGraph.defaultsKey).\(repo.path)") }
+        UserDefaults.standard.set(data, forKey: InteractionGraph.defaultsKey)
     }
 
     /// Parses a headless --graph argument: a preset name ("round", "lead", "lead:gemini", "review") or a JSON file.

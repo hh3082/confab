@@ -28,7 +28,22 @@ enum AppearanceChoice: String, CaseIterable, Identifiable {
     }
 }
 
-/// State shared by the window's columns and the menu commands.
+/// Light or dark for the whole app (all windows and Settings). Not saved: each launch starts
+/// by matching the system.
+final class AppAppearance: ObservableObject {
+    @Published var choice: AppearanceChoice = .system {
+        didSet { NSApp.appearance = choice.nsAppearance }
+    }
+
+    /// One click: switch to the opposite of what is showing now.
+    func toggle() {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        choice = dark ? .light : .dark
+    }
+}
+
+/// State of one window (one project): shared by its columns and, while the window is in front,
+/// by the menu commands.
 final class WindowState: ObservableObject {
     /// The message being written (composer column).
     @Published var draft = ""
@@ -38,16 +53,6 @@ final class WindowState: ObservableObject {
     @Published var focusRequest = 0
     /// Incremented to ask the transcript to scroll to the latest message (⌘↓).
     @Published var jumpRequest = 0
-    /// Not saved: each launch starts with .system. Applied app-wide, Settings included.
-    @Published var appearance: AppearanceChoice = .system {
-        didSet { NSApp.appearance = appearance.nsAppearance }
-    }
-
-    /// One click: switch to the opposite of what is showing now.
-    func toggleAppearance() {
-        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        appearance = dark ? .light : .dark
-    }
 }
 
 extension Notification.Name {

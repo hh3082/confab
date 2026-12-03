@@ -8,8 +8,14 @@ final class Orchestrator: ObservableObject {
     @Published var repo: URL?
     @Published var messages: [ChatMessage] = []
     @Published var running = false {
-        didSet { Orchestrator.writeBusyMarker(running) }
+        didSet {
+            // One orchestrator per window: the marker stays while any window is running.
+            guard running != oldValue else { return }
+            Orchestrator.runningCount += running ? 1 : -1
+            Orchestrator.writeBusyMarker(Orchestrator.runningCount > 0)
+        }
     }
+    private static var runningCount = 0
     /// build.sh checks this file so it never restarts Roundtable in the middle of a turn.
     static let busyMarker = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Roundtable/busy")
@@ -28,13 +34,20 @@ final class Orchestrator: ObservableObject {
     @Published var status: [Speaker: String] = [:]
     @Published var branch = ""
     @Published var isGitRepo = false
-    @Published var mainTex = ""
-    @Published var texCandidates: [String] = []
     @Published var banner: String?
-    /// Who talks to whom (edited in the interaction graph sheet).
+    /// Every .tex with \documentclass in the project, with the files it uses.
+    @Published var documents: [PaperDocument] = []
+    /// Documents that compile after an edit turn touches them.
+    @Published var compiled: Set<String> = []
+    /// Files the models are told to concentrate on.
+    @Published var focus: [String] = []
+    /// Who talks to whom, per project (edited in the graph column).
     @Published var graph = InteractionGraph.load() {
-        didSet { if !Orchestrator.headless && graph != oldValue { graph.save() } }
+        didSet { if !Orchestrator.headless && graph != oldValue { graph.save(for: repo) } }
     }
+    /// Set by the window: how to open another project (in place when this window is empty,
+    /// otherwise in a new tab).
+    var requestOpen: ((URL) -> Void)?
     /// Arrows along which work is in flight (drawn animated in the graph pane).
     @Published var liveEdges: Set<InteractionGraph.Edge> = []
 
@@ -53,30 +66,40 @@ final class Orchestrator: ObservableObject {
     private var currentLocals: [InProcessAgent] = []
     private var stopRequested = false
 
-    init(autoOpen: Bool = true) {
-        if autoOpen, let p = Prefs.lastProject, FileManager.default.fileExists(atPath: p) {
+    /// One orchestrator per window, for the project at `project` (nil: an empty window).
+    init(project: String? = nil) {
+        if let p = project, FileManager.default.fileExists(atPath: p) {
             Task { await open(URL(fileURLWithPath: p)) }
         }
     }
 
     // MARK: Project
 
-    func chooseProject() {
+    static func choosePaperFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Open Paper"
         panel.message = "Choose the folder of your paper (a git clone of the Overleaf project)."
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await open(url) }
-        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Open Paper: in this window if it is empty, otherwise in a new tab.
+    func chooseProject() {
+        guard let url = Orchestrator.choosePaperFolder() else { return }
+        if let requestOpen { requestOpen(url) } else { Task { await open(url) } }
     }
 
     func open(_ url: URL) async {
         repo = url
-        if !Orchestrator.headless { Prefs.lastProject = url.path }
+        if !Orchestrator.headless {
+            Prefs.lastProject = url.path
+            Prefs.noteRecent(url.path)
+        }
+        graph = InteractionGraph.load(for: url)
         messages = DiscussionFile(repo: url).load()
-        scanTex()
+        focus = Prefs.focusFiles(url)
+        scanDocuments()
         let top = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd: url)
         isGitRepo = top.ok
         if isGitRepo {
@@ -87,28 +110,43 @@ final class Orchestrator: ObservableObject {
         }
     }
 
-    private func scanTex() {
+    /// Finds the project's documents and which of them compile. The first time, only the old
+    /// main file (or main.tex, or the first document) compiles.
+    func scanDocuments() {
         guard let repo else { return }
-        let fm = FileManager.default
-        var found: [String] = []
-        if let e = fm.enumerator(at: repo, includingPropertiesForKeys: nil,
-                                 options: [.skipsHiddenFiles]) {
-            for case let u as URL in e where u.pathExtension == "tex" {
-                if let s = try? String(contentsOf: u, encoding: .utf8), s.contains("\\documentclass") {
-                    found.append(String(u.path.dropFirst(repo.path.count + 1)))
-                }
-            }
+        documents = ProjectScan.documents(in: repo)
+        let paths = documents.map(\.path)
+        if let saved = Prefs.compiledDocuments(repo) {
+            compiled = Set(saved).intersection(paths)
+        } else {
+            let legacy = Prefs.legacyMainTex(repo)
+            let first = paths.first { $0 == legacy } ?? paths.first { $0 == "main.tex" } ?? paths.first
+            compiled = Set([first].compactMap { $0 })
         }
-        texCandidates = found.sorted()
-        let saved = UserDefaults.standard.string(forKey: "mainTex.\(repo.path)") ?? ""
-        if texCandidates.contains(saved) { mainTex = saved }
-        else { mainTex = texCandidates.first(where: { $0 == "main.tex" }) ?? texCandidates.first ?? "" }
+        focus = focus.filter { FileManager.default.fileExists(atPath: repo.appendingPathComponent($0).path) }
     }
 
-    func setMainTex(_ s: String) {
-        mainTex = s
-        if let repo { UserDefaults.standard.set(s, forKey: "mainTex.\(repo.path)") }
+    func setCompiled(_ path: String, _ on: Bool) {
+        guard let repo else { return }
+        if on { compiled.insert(path) } else { compiled.remove(path) }
+        if !Orchestrator.headless { Prefs.setCompiledDocuments(compiled.sorted(), repo) }
     }
+
+    func toggleFocus(_ path: String) {
+        guard let repo else { return }
+        if focus.contains(path) { focus.removeAll { $0 == path } } else { focus.append(path) }
+        if !Orchestrator.headless { Prefs.setFocusFiles(focus, repo) }
+    }
+
+    /// Files that can be marked as focus: the project's text files.
+    var focusCandidates: [String] {
+        guard let repo else { return [] }
+        return Workspace.files(repo).filter { ProjectScan.focusExts.contains(($0 as NSString).pathExtension.lowercased()) }
+            .filter { $0 != DiscussionFile.fileName }
+    }
+
+    /// Stops any run (the window is closing).
+    func shutdown() { if running { stop() } }
 
     func refreshBranch() async {
         guard let repo else { return }
@@ -456,7 +494,11 @@ final class Orchestrator: ObservableObject {
     /// One prompt for every turn; the graph decides what the model is told and what it sees.
     private func turnPrompt(_ x: Speaker, _ c: TurnContext, mode: TurnMode, repo: URL) -> String {
         let human = Prefs.humanName
-        let main = mainTex.isEmpty ? "" : "The main file is \(mainTex). "
+        let docs = documents.map(\.path)
+        var main = docs.isEmpty ? "" : (docs.count == 1 ? "The document is \(docs[0]). " : "The project's documents are \(joinNames(docs)). ")
+        if !focus.isEmpty {
+            main += "\(human) asked the group to concentrate on \(joinNames(focus)); read other files when you need them. "
+        }
         var setup: [String] = []
         if c.from == .human {
             setup.append("- \(human)'s latest message is for you. Address \(human) as @\(human).")
@@ -743,14 +785,24 @@ final class Orchestrator: ObservableObject {
             return
         }
 
-        // Edit turn: compile, then commit exactly the files this turn touched.
-        var compileNote = ""
+        // Edit turn: compile the documents the changed files belong to, then commit exactly the
+        // files this turn touched.
+        scanDocuments()   // the turn may have added an \input or a document
+        var notes: [String] = []
         var compileFailed = false
-        if !mainTex.isEmpty {
-            let (ok, note) = await compile()
-            compileFailed = !ok
-            compileNote = note
+        let pick = ProjectScan.toCompile(changed: all, documents: documents, checked: compiled)
+        if pick.fallback && !pick.compile.isEmpty {
+            notes.append("A changed file is not used by any document I could trace, so every checked document compiles.")
         }
+        for doc in pick.compile {
+            let (ok, note) = await compile(doc)
+            if !ok { compileFailed = true }
+            notes.append(note)
+        }
+        if !pick.skipped.isEmpty {
+            notes.append("Not compiled (unchecked in Documents): \(joinNames(pick.skipped)).")
+        }
+        let compileNote = notes.joined(separator: "\n")
         _ = await runCommand("git", ["add", "-A", "--"] + all, cwd: repo)
         let firstLine = reply.split(separator: "\n").first.map(String.init) ?? "edits"
         let subject = "\(agent.agentName): \(firstLine.prefix(60))" + (compileFailed ? " [compile failed]" : "")
@@ -766,15 +818,18 @@ final class Orchestrator: ObservableObject {
         }
     }
 
-    private func compile() async -> (Bool, String) {
+    private func compile(_ doc: String) async -> (Bool, String) {
         guard let repo else { return (true, "") }
+        // One build folder per document, so documents with the same file name do not collide.
         let outDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Roundtable/build/" + SHA256.hash(data: Data(repo.path.utf8))
                 .prefix(8).map { String(format: "%02x", $0) }.joined())
+            .appendingPathComponent(doc.replacingOccurrences(of: "/", with: "__"))
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let r = await runCommand("latexmk", ["-pdf", "-interaction=nonstopmode", "-halt-on-error",
-                                             "-file-line-error", "-outdir=\(outDir.path)", mainTex],
+                                             "-file-line-error", "-outdir=\(outDir.path)", doc],
                                  cwd: repo, timeout: 180)
+        let mainTex = doc
         let log = (try? String(contentsOf: outDir.appendingPathComponent(
             (mainTex as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: ".log")), encoding: .utf8)) ?? r.stdout
         let undefined = log.split(separator: "\n").filter {
@@ -819,7 +874,7 @@ final class Orchestrator: ObservableObject {
         if r.ok {
             banner = quiet ? nil : "Pulled from Overleaf."
             messages = DiscussionFile(repo: repo).load()
-            scanTex()
+            scanDocuments()
         } else {
             banner = "Pull failed: \(r.stderr.prefix(300))"
         }
