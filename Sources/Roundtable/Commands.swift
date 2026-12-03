@@ -19,8 +19,12 @@ struct AppCommands: Commands {
     @ObservedObject var appearance: AppAppearance
     /// The front window's project and window state; nil when no project window is in front.
     /// Each window has its own, so the menus always act on the window you are looking at.
-    @FocusedObject private var o: Orchestrator?
-    @FocusedObject private var ws: WindowState?
+    @FocusedObject private var focusedO: Orchestrator?
+    @FocusedObject private var focusedWS: WindowState?
+    /// Actions look up the front window when they run (menu closures can be stale); the focused
+    /// objects only keep the menus' checkmarks and lists current.
+    private var o: Orchestrator? { FrontWindow.current?.o ?? focusedO }
+    private var ws: WindowState? { FrontWindow.current?.ws ?? focusedWS }
     @Environment(\.openWindow) private var openWindow
 
     /// Changes when the recent-projects list changes, so the Open Recent menu is rebuilt.

@@ -233,8 +233,7 @@ enum ComposerActions {
     /// Sends the draft in `mode` and clears it.
     @MainActor static func send(_ o: Orchestrator, _ ws: WindowState, mode: TurnMode) {
         guard canSend(o, ws) else { return }
-        o.send(ws.draft, mode: mode)
-        ws.draft = ""
+        if o.send(ws.draft, mode: mode) { ws.draft = "" }   // kept when the send was refused
     }
 
     /// Continue needs a discussion to continue and no run going.

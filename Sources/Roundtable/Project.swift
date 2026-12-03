@@ -45,7 +45,7 @@ enum ProjectScan {
     private static let inputRegex = try! NSRegularExpression(
         pattern: #"\\(?:input|include|subfile|InputIfFileExists)\s*\{([^}]+)\}"#)
     private static let importRegex = try! NSRegularExpression(
-        pattern: #"\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^}]*)\}\s*\{([^}]+)\}"#)
+        pattern: #"\\(sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^}]*)\}\s*\{([^}]+)\}"#)
     private static let bibRegex = try! NSRegularExpression(
         pattern: #"\\(?:bibliography|addbibresource|addglobalbib)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}"#)
     private static let graphicsRegex = try! NSRegularExpression(
@@ -55,9 +55,11 @@ enum ProjectScan {
     private static let styleRegex = try! NSRegularExpression(
         pattern: #"\\bibliographystyle\s*\{([^}]+)\}"#)
 
-    /// Files `rel` pulls in, recursively, relative to the project folder. A name is resolved
-    /// against the including file's folder and against the project folder (latexmk runs in the
-    /// project folder), with the usual default extensions; only files that exist are listed.
+    /// Files the document `rel` pulls in, recursively, relative to the project folder. LaTeX
+    /// resolves names against the folder it runs in, which is the document's own folder (the
+    /// app compiles with latexmk -cd), and the app also puts the project root on the search
+    /// path; so names are tried against the document's folder, then the project root. Only
+    /// \subimport is relative to the including file. Only files that exist are listed.
     static func dependencies(of rel: String, in repo: URL, known: Set<String>? = nil) -> [String] {
         var seen: Set<String> = [rel]
         var out: [String] = []
@@ -66,8 +68,9 @@ enum ProjectScan {
         while let cur = stack.popLast(), seen.count < 2000 {
             guard let raw = try? String(contentsOf: repo.appendingPathComponent(cur), encoding: .utf8) else { continue }
             let text = stripComments(raw)
-            let dir = (cur as NSString).deletingLastPathComponent
-            for found in references(in: text, dir: dir, known: known) where !seen.contains(found) {
+            let fileDir = (cur as NSString).deletingLastPathComponent
+            let docDir = (rel as NSString).deletingLastPathComponent
+            for found in references(in: text, docDir: docDir, fileDir: fileDir, known: known) where !seen.contains(found) {
                 seen.insert(found)
                 out.append(found)
                 if found.lowercased().hasSuffix(".tex") || found.lowercased().hasSuffix(".sty") || found.lowercased().hasSuffix(".cls") {
@@ -79,29 +82,29 @@ enum ProjectScan {
     }
 
     /// Existing files referenced by one file's text.
-    private static func references(in text: String, dir: String, known: Set<String>) -> [String] {
+    private static func references(in text: String, docDir: String, fileDir: String, known: Set<String>) -> [String] {
         let ns = text as NSString
         let all = NSRange(location: 0, length: ns.length)
         var hits: [String] = []
         func names(_ re: NSRegularExpression, group: Int = 1) -> [String] {
             re.matches(in: text, range: all).map { ns.substring(with: $0.range(at: group)) }
         }
-        func resolve(_ name: String, exts: [String], base: String = "") {
+        func resolve(_ name: String, exts: [String], base: String = "", folders: [String]? = nil) {
             let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !n.isEmpty else { return }
             let hasExt = !(n as NSString).pathExtension.isEmpty
             let candidates = hasExt ? [n] + exts.map { n + "." + $0 } : exts.map { n + "." + $0 }
-            for folder in [dir, ""] {
+            for folder in folders ?? [docDir, ""] {
                 for c in candidates {
-                    let p = normalize(join(folder, join(base, c)))
-                    if known.contains(p) { hits.append(p); return }
+                    if let p = normalize(join(folder, join(base, c))), known.contains(p) { hits.append(p); return }
                 }
             }
         }
         for n in names(inputRegex) { resolve(n, exts: ["tex"]) }
         for m in importRegex.matches(in: text, range: all) {
-            let base = ns.substring(with: m.range(at: 1)), file = ns.substring(with: m.range(at: 2))
-            resolve(file, exts: ["tex"], base: base)
+            let sub = m.range(at: 1).location != NSNotFound
+            let base = ns.substring(with: m.range(at: 2)), file = ns.substring(with: m.range(at: 3))
+            resolve(file, exts: ["tex"], base: base, folders: sub ? [fileDir] : nil)
         }
         for list in names(bibRegex) { for n in list.split(separator: ",") { resolve(String(n), exts: ["bib"]) } }
         for n in names(graphicsRegex) { resolve(n, exts: ["pdf", "png", "jpg", "jpeg", "eps", "svg"]) }
@@ -114,12 +117,16 @@ enum ProjectScan {
         a.isEmpty ? b : (b.isEmpty ? a : a + "/" + b)
     }
 
-    /// Resolves "." and ".." in a relative path.
-    private static func normalize(_ p: String) -> String {
+    /// Resolves "." and ".." in a relative path; nil when it leaves the project folder.
+    private static func normalize(_ p: String) -> String? {
         var parts: [Substring] = []
         for c in p.split(separator: "/") {
             if c == "." || c.isEmpty { continue }
-            if c == "..", !parts.isEmpty { parts.removeLast(); continue }
+            if c == ".." {
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+                continue
+            }
             parts.append(c)
         }
         return parts.joined(separator: "/")
@@ -138,7 +145,7 @@ enum ProjectScan {
         let touched = documents.filter { !$0.files.isDisjoint(with: sources) }.map(\.path)
         let orphan = sources.contains { !covered.contains($0) && !$0.lowercased().hasSuffix(".pdf") }
         if orphan {
-            return (documents.map(\.path).filter { checked.contains($0) }, [], true)
+            return (documents.map(\.path).filter { checked.contains($0) }, touched.filter { !checked.contains($0) }, true)
         }
         return (touched.filter { checked.contains($0) }, touched.filter { !checked.contains($0) }, false)
     }
@@ -159,7 +166,11 @@ enum ProjectScan {
             "sections/intro.tex": "Intro \\input{sections/sub}\n",
             "sections/sub.tex": "Nested.\n",
             "sections/old.tex": "Commented out.\n",
-            "sections/method.tex": "Method \\input{../shared/defs}\n",
+            "sections/method.tex": "Method \\input{shared/defs}\n",
+            "nested2/main.tex": "\\documentclass{book}\n\\input{front/p}\n",
+            "nested2/front/p.tex": "\\include{chapters/ch}\n",
+            "nested2/chapters/ch.tex": "Chapter.\n",
+            "escape.tex": "\\documentclass{article}\n\\input{../outside}\n",
             "shared/defs.tex": "Defs.\n",
             "appendix/proofs.tex": "Proofs.\n",
             "figs/plot.pdf": "%PDF",
@@ -179,7 +190,11 @@ enum ProjectScan {
         var fails: [String] = []
         let docs = documents(in: root)
         let paths = docs.map(\.path)
-        if paths != ["letter.tex", "main.tex", "supplement.tex", "talk/slides.tex"] { fails.append("documents found: \(paths)") }
+        if paths != ["escape.tex", "letter.tex", "main.tex", "nested2/main.tex", "supplement.tex", "talk/slides.tex"] { fails.append("documents found: \(paths)") }
+        if docs.first(where: { $0.path == "nested2/main.tex" })?.uses != ["nested2/chapters/ch.tex", "nested2/front/p.tex"] {
+            fails.append("nested2/main.tex uses \(docs.first(where: { $0.path == "nested2/main.tex" })?.uses ?? [])")
+        }
+        if docs.first(where: { $0.path == "escape.tex" })?.uses != [] { fails.append("a path above the project folder must not resolve") }
         if docs.first(where: { $0.path == "talk/slides.tex" })?.uses != ["letter-figs/loss.pgf"] {
             fails.append("talk/slides.tex uses \(docs.first(where: { $0.path == "talk/slides.tex" })?.uses ?? [])")
         }
@@ -210,6 +225,8 @@ enum ProjectScan {
         if r.compile != ["main.tex", "supplement.tex"] || !r.fallback { fails.append("orphan.tex fallback -> \(r)") }
         r = sel(["sections/old.tex"])
         if !r.fallback { fails.append("commented-out input should count as an orphan -> \(r)") }
+        r = sel(["orphan.tex", "letter.tex"])
+        if r.skipped != ["letter.tex"] || !r.fallback { fails.append("fallback should still name unchecked documents -> \(r)") }
         return fails
     }
 }
@@ -220,8 +237,9 @@ extension Prefs {
         (d.stringArray(forKey: "recentProjects") ?? []).filter { FileManager.default.fileExists(atPath: $0) }
     }
     static func noteRecent(_ path: String) {
-        var r = (d.stringArray(forKey: "recentProjects") ?? [])
-            .filter { $0 != path && FileManager.default.fileExists(atPath: $0) }
+        // Missing folders are hidden when the menu is read, not dropped here: a paper on an
+        // unmounted disk should come back when the disk does.
+        var r = (d.stringArray(forKey: "recentProjects") ?? []).filter { $0 != path }
         r.insert(path, at: 0)
         d.set(Array(r.prefix(10)), forKey: "recentProjects")
         d.set(d.integer(forKey: "recentProjectsStamp") + 1, forKey: "recentProjectsStamp")

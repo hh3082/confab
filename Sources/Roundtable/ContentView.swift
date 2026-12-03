@@ -10,6 +10,8 @@ struct ProjectWindow: View {
     @Environment(\.openWindow) private var openWindow
     /// The first window of a launch with no project reopens the last one.
     private static var launched = false
+    /// This window took the last project at launch (not something the user asked for here).
+    @State private var autoOpened = false
 
     init(path: Binding<String?>) {
         _path = path
@@ -22,8 +24,11 @@ struct ProjectWindow: View {
             .environmentObject(ws)
             .focusedSceneObject(o)
             .focusedSceneObject(ws)
-            .background(WindowConfigurator(running: o.running))
+            .background(WindowConfigurator(running: o.running) { [weak o, weak ws] w in
+                if let o, let ws { FrontWindow.register(w, o, ws) }
+            })
             .onAppear {
+                o.windowReopened()
                 // The closure holds the orchestrator weakly: the orchestrator owns it.
                 let binding = $path, open = openWindow
                 o.requestOpen = { [weak o] url in
@@ -38,6 +43,7 @@ struct ProjectWindow: View {
                     ProjectWindow.launched = true
                     if path == nil, let last = Prefs.lastProject, FileManager.default.fileExists(atPath: last),
                        Orchestrator.showing(last) == nil {
+                        autoOpened = true
                         path = last
                     }
                 }
@@ -47,6 +53,16 @@ struct ProjectWindow: View {
                 guard let new, new != o.repo?.path else { return }
                 Task { await o.open(URL(fileURLWithPath: new)) }
             }
+            // open() found the project already open in another window (for example two
+            // windows restored on one folder): give it back and bring that window forward.
+            .onChange(of: o.duplicateOf) { _, other in
+                guard let other else { return }
+                path = nil
+                o.duplicateOf = nil
+                if !autoOpened { o.banner = "\((other as NSString).lastPathComponent) is already open in another tab." }
+                autoOpened = false
+                openWindow(value: other)
+            }
             .onDisappear { o.shutdown() }
     }
 
@@ -55,13 +71,17 @@ struct ProjectWindow: View {
     /// window was closed but its last turn is still finishing, it is not reopened yet. Otherwise
     /// an empty window opens it in place, and a window with a project opens it in a new tab.
     @MainActor static func route(_ url: URL, from o: Orchestrator?, path: Binding<String?>, openWindow: OpenWindowAction) {
-        if let other = Orchestrator.showing(url.path), other !== o {
-            if other.windowClosed {
-                o?.banner = "\(url.lastPathComponent) is still finishing its last turn. Open it again in a moment."
-            } else if let p = other.repo?.path {
-                openWindow(value: p)   // brings that window forward
+        if let other = Orchestrator.showing(url.path) {
+            if other === o { return }   // already this window's project
+            if !other.windowClosed, let p = other.repo?.path {
+                openWindow(value: p)    // brings that window forward
+                return
             }
-            return
+            if other.running {
+                o?.banner = "\(url.lastPathComponent) is still finishing its last turn. Open it again in a moment."
+                return
+            }
+            // A closed window's orchestrator that is no longer running: open normally.
         }
         if o?.repo == nil {
             path.wrappedValue = url.path
@@ -76,6 +96,8 @@ struct ProjectWindow: View {
 /// running project's tab with a dot. Windows macOS restores keep the arrangement they had.
 struct WindowConfigurator: NSViewRepresentable {
     var running: Bool
+    /// Called with the window once it exists (to register it as a menu-command target).
+    var onWindow: (NSWindow) -> Void = { _ in }
     static let tabGroup = "RoundtableProjects"
     /// Set just before the app opens a project window; the next new window joins a tab group.
     static var joinNextAsTab = false
@@ -99,6 +121,7 @@ struct WindowConfigurator: NSViewRepresentable {
         guard let w else { return }
         if !c.placed {
             c.placed = true
+            onWindow(w)
             w.tabbingIdentifier = Self.tabGroup
             w.tabbingMode = .preferred
             if Self.joinNextAsTab {

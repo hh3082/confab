@@ -67,6 +67,7 @@ enum Main {
                 Orchestrator.headless = true
                 Orchestrator.simulate = simulate
                 let o = Orchestrator()
+                o.graph = InteractionGraph.load(for: repo)   // the project's graph (headless: never saved)
                 if let graphArg {
                     let models = simulate || o.graph.models.count < 2 ? Speaker.agents : o.graph.models
                     guard let g = InteractionGraph.parse(graphArg, models: models) else {
@@ -89,9 +90,7 @@ enum Main {
                     exit(0)
                 }
                 if args.contains("--plan") {
-                    // The project's own graph unless --graph overrides it.
-                    let g = graphArg == nil ? InteractionGraph.load(for: repo) : o.graph
-                    print(g.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
+                    print(o.graph.plan(rounds: Prefs.roundLimit).map { "- " + $0 }.joined(separator: "\n"))
                     exit(0)
                 }
                 let override = o.graph

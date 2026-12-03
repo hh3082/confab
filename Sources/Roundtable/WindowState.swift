@@ -53,13 +53,37 @@ final class WindowState: ObservableObject {
     @Published var focusRequest = 0
     /// Incremented to ask the transcript to scroll to the latest message (⌘↓).
     @Published var jumpRequest = 0
-    /// Discuss or Edit for this window. A new window starts with the mode chosen last.
-    @Published var mode: TurnMode = TurnMode(rawValue: UserDefaults.standard.string(forKey: "composerMode") ?? "") ?? .discuss {
-        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "composerMode") }
-    }
+    /// Discuss or Edit for this window. Every window starts in Discuss, so Edit (which lets a
+    /// model change files) is always a choice made in that window.
+    @Published var mode: TurnMode = .discuss
 }
 
 extension Notification.Name {
     /// Posted by "Reset Column Widths"; the split view resets its dividers.
     static let roundtableResetColumns = Notification.Name("roundtable.resetColumns")
+}
+
+/// The project window in front, looked up when a menu command runs. Menu closures can hold a
+/// window that was in front when the menu was last built, so actions resolve their target here.
+@MainActor enum FrontWindow {
+    private final class Entry {
+        weak var window: NSWindow?
+        weak var o: Orchestrator?
+        weak var ws: WindowState?
+        init(_ w: NSWindow, _ o: Orchestrator, _ ws: WindowState) { window = w; self.o = o; self.ws = ws }
+    }
+    private static var entries: [Entry] = []
+
+    static func register(_ w: NSWindow, _ o: Orchestrator, _ ws: WindowState) {
+        entries.removeAll { $0.window == nil || $0.window === w }
+        entries.append(Entry(w, o, ws))
+    }
+
+    /// The key window's project, else the main window's (Settings in front: nil).
+    static var current: (o: Orchestrator, ws: WindowState)? {
+        for w in [NSApp.keyWindow, NSApp.mainWindow].compactMap({ $0 }) {
+            if let e = entries.first(where: { $0.window === w }), let o = e.o, let ws = e.ws { return (o, ws) }
+        }
+        return nil
+    }
 }

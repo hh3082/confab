@@ -35,13 +35,31 @@ final class Orchestrator: ObservableObject {
     }
     /// Set when the window closed; the orchestrator may still be finishing a turn.
     private(set) var windowClosed = false
-    /// The git work tree (toplevel) of the project, when it is a git project.
+    func windowReopened() { windowClosed = false }
+    /// Set by open() when another window already shows the project; the window then gives the
+    /// project back to that window.
+    @Published var duplicateOf: String?
+    /// The git work tree (toplevel) of the project, also for a folder inside a larger repository.
     private var workTree: String?
-    /// Another orchestrator is running on the same work tree (a second window on the same
-    /// repository): git and agent turns must not overlap.
-    private var workTreeBusy: Bool {
+    /// Runs, pulls, syncs and reverts hold their work tree for their whole duration, so two
+    /// windows on one repository never run git or agent turns at the same time.
+    private static var busyTrees: [String: Int] = [:]
+    private var heldTrees = 0
+    /// Another window holds this project's work tree.
+    var workTreeBusy: Bool {
         guard let workTree else { return false }
-        return Orchestrator.all.contains { $0 !== self && $0.running && $0.workTree == workTree }
+        return (Orchestrator.busyTrees[workTree] ?? 0) - heldTrees > 0
+    }
+    private func holdTree() {
+        guard let workTree else { return }
+        Orchestrator.busyTrees[workTree, default: 0] += 1
+        heldTrees += 1
+    }
+    private func releaseTree() {
+        guard let workTree, heldTrees > 0 else { return }
+        heldTrees -= 1
+        Orchestrator.busyTrees[workTree, default: 1] -= 1
+        if Orchestrator.busyTrees[workTree] == 0 { Orchestrator.busyTrees[workTree] = nil }
     }
     /// build.sh checks this file so it never restarts Roundtable in the middle of a turn.
     static let busyMarker = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -119,6 +137,12 @@ final class Orchestrator: ObservableObject {
     }
 
     func open(_ url: URL) async {
+        // One project, one window: two orchestrators on one folder would undo each other's edits.
+        if let other = Orchestrator.showing(url.path), other !== self {
+            duplicateOf = other.repo?.path ?? url.path
+            return
+        }
+        duplicateOf = nil
         repo = url
         if !Orchestrator.headless {
             Prefs.lastProject = url.path
@@ -136,7 +160,7 @@ final class Orchestrator: ObservableObject {
             // A folder inside a larger repository (for example the home folder): committing or
             // pushing there would touch the whole repository, so edits are not committed.
             isGitRepo = false
-            workTree = nil
+            workTree = Orchestrator.key(topPath)   // still guarded against a window on the root
             banner = "This folder is inside the git repository at \((topPath as NSString).abbreviatingWithTildeInPath). Edits will not be committed; open the repository's root folder to commit them."
         } else if top.ok {
             isGitRepo = true
@@ -238,15 +262,21 @@ final class Orchestrator: ObservableObject {
         return out
     }
 
-    func send(_ raw: String, mode: TurnMode) {
+    /// Posts the message and starts a run. Returns false, posting nothing, when it cannot run.
+    @discardableResult
+    func send(_ raw: String, mode: TurnMode) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, repo != nil, !running else { return }
+        guard !text.isEmpty, repo != nil, !running else { return false }
+        if workTreeBusy {
+            banner = "Another window is running in this repository. Your message was kept; send it when that finishes."
+            return false
+        }
         post(ChatMessage(speaker: .human, name: Prefs.humanName, date: Date(), text: text))
 
         let kids = graph.youChildren
         guard !kids.isEmpty else {
             system("No model is connected to You. Open the interaction graph and draw an arrow from You to a model.", error: true)
-            return
+            return true
         }
         var recipients = kids
         let ms = Orchestrator.mentions(in: text)
@@ -260,6 +290,7 @@ final class Orchestrator: ObservableObject {
             }
         }
         startRun(mode) { await self.runGroup(recipients, from: .human, parallel: false) }
+        return true
     }
 
     /// Let the models continue without a new message from the human: send the latest
@@ -329,9 +360,10 @@ final class Orchestrator: ObservableObject {
     /// Freezes the graph for this run and runs `body`; the graph can be edited meanwhile.
     private func startRun(_ mode: TurnMode, _ body: @escaping @MainActor () async -> Void) {
         if workTreeBusy {
-            system("Another window is running a turn in this repository. Wait for it to finish.", error: true)
+            banner = "Another window is running in this repository. Wait for it to finish."
             return
         }
+        holdTree()
         running = true
         stopRequested = false
         reloadIfChangedOutside()
@@ -351,6 +383,8 @@ final class Orchestrator: ObservableObject {
             if let repo = self.repo { await Workspace.preparePDFs(repo) }
             await body()
             if self.stopRequested { self.system("Stopped by \(Prefs.humanName).") }
+            self.releaseTree()
+            self.scanDocuments()   // files may have changed during the run (and the Focus list)
             self.queue.removeAll()
             self.liveEdges.removeAll()
             self.running = false
@@ -846,10 +880,16 @@ final class Orchestrator: ObservableObject {
 
         // Edit turn: compile the documents the changed files belong to, then commit exactly the
         // files this turn touched.
+        let beforeDocs = documents
         scanDocuments()   // the turn may have added an \input or a document
         var notes: [String] = []
         var compileFailed = false
-        let pick = ProjectScan.toCompile(changed: all, documents: documents, checked: compiled)
+        // Files a document used before the turn count too: deleting a figure must recompile.
+        let merged = documents.map { d -> PaperDocument in
+            let old = beforeDocs.first { $0.path == d.path }?.uses ?? []
+            return PaperDocument(path: d.path, uses: Array(Set(d.uses).union(old)).sorted())
+        }
+        let pick = ProjectScan.toCompile(changed: all, documents: merged, checked: compiled)
         if pick.fallback && !pick.compile.isEmpty {
             notes.append("A changed file is not used by any document I could trace, so every checked document compiles.")
         }
@@ -889,12 +929,15 @@ final class Orchestrator: ObservableObject {
             .appendingPathComponent(doc.replacingOccurrences(of: "/", with: "__"))
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         // \include{dir/file} writes dir/file.aux under the output folder; create those folders.
+        // The name may be written relative to the document's folder or to the project root, so
+        // create the folder under both readings.
         let docDir = (doc as NSString).deletingLastPathComponent
         for used in documents.first(where: { $0.path == doc })?.uses ?? [] {
-            var dir = (used as NSString).deletingLastPathComponent
-            if !docDir.isEmpty, dir.hasPrefix(docDir + "/") { dir = String(dir.dropFirst(docDir.count + 1)) }
-            else if !docDir.isEmpty, dir == docDir { dir = "" }
-            if !dir.isEmpty { try? FileManager.default.createDirectory(at: outDir.appendingPathComponent(dir), withIntermediateDirectories: true) }
+            let dir = (used as NSString).deletingLastPathComponent
+            guard !dir.isEmpty else { continue }
+            var dirs = [dir]
+            if !docDir.isEmpty, dir.hasPrefix(docDir + "/") { dirs.append(String(dir.dropFirst(docDir.count + 1))) }
+            for d in dirs { try? FileManager.default.createDirectory(at: outDir.appendingPathComponent(d), withIntermediateDirectories: true) }
         }
         // Compile in the document's own folder (-cd), as LaTeX resolves \input there, and keep
         // the project root on the search path for paths written relative to it.
@@ -903,7 +946,9 @@ final class Orchestrator: ObservableObject {
         env["TEXINPUTS"] = "." + sep + repo.path + sep + (env["TEXINPUTS"] ?? "")
         env["BIBINPUTS"] = "." + sep + repo.path + sep + (env["BIBINPUTS"] ?? "")
         env["BSTINPUTS"] = "." + sep + repo.path + sep + (env["BSTINPUTS"] ?? "")
-        let r = await runCommand("latexmk", ["-cd", "-pdf", "-interaction=nonstopmode", "-halt-on-error",
+        // $bibtex_fudge=0: latexmk otherwise runs bibtex inside the output folder, where a
+        // bibliography named with ../ cannot be found.
+        let r = await runCommand("latexmk", ["-cd", "-e", "$bibtex_fudge=0", "-pdf", "-interaction=nonstopmode", "-halt-on-error",
                                              "-file-line-error", "-outdir=\(outDir.path)", doc],
                                  cwd: repo, timeout: 180, env: env)
         let mainTex = doc
@@ -914,6 +959,9 @@ final class Orchestrator: ObservableObject {
         }.prefix(6).map { "  " + $0 }
         if r.ok {
             var note = "Compile OK (\(mainTex))."
+            // \include of a missing file is not an error for LaTeX, but the section is gone.
+            let missing = log.split(separator: "\n").filter { $0.hasPrefix("No file ") && $0.hasSuffix(".tex.") }.prefix(6)
+            if !missing.isEmpty { note += " Missing included files: " + missing.map { String($0.dropFirst(8).dropLast()) }.joined(separator: ", ") + "." }
             if !undefined.isEmpty { note += " Undefined references or citations:\n" + undefined.joined(separator: "\n") }
             return (true, note)
         }
@@ -925,8 +973,10 @@ final class Orchestrator: ObservableObject {
 
     func revert(_ sha: String) {
         guard let repo, !running else { return }
-        if workTreeBusy { banner = "Another window is running a turn in this repository; revert after it finishes."; return }
+        if workTreeBusy { banner = "Another window is running in this repository; revert after it finishes."; return }
+        holdTree()
         Task {
+            defer { self.releaseTree() }
             let r = await runCommand("git", ["revert", "--no-edit", sha], cwd: repo)
             if r.ok {
                 let new = await runCommand("git", ["rev-parse", "--short", "HEAD"], cwd: repo)
@@ -944,9 +994,11 @@ final class Orchestrator: ObservableObject {
     func pull(quiet: Bool = false) async {
         guard let repo, isGitRepo else { return }
         if workTreeBusy {
-            if !quiet { banner = "Another window is running a turn in this repository; pull after it finishes." }
+            if !quiet { banner = "Another window is running in this repository; pull after it finishes." }
             return
         }
+        holdTree()
+        defer { releaseTree() }
         let hasUpstream = await runCommand("git", ["rev-parse", "--abbrev-ref", "@{u}"], cwd: repo).ok
         guard hasUpstream else {
             if !quiet { banner = "No upstream branch; nothing to pull." }
@@ -964,8 +1016,10 @@ final class Orchestrator: ObservableObject {
 
     func syncAndPush() {
         guard let repo, isGitRepo, !running else { return }
-        if workTreeBusy { banner = "Another window is running a turn in this repository; sync after it finishes."; return }
+        if workTreeBusy { banner = "Another window is running in this repository; sync after it finishes."; return }
+        holdTree()
         Task {
+            defer { self.releaseTree() }
             // 1. Commit the discussion.
             let dirty = await runCommand("git", ["status", "--porcelain", "--", DiscussionFile.fileName], cwd: repo)
             if !dirty.stdout.isEmpty {
