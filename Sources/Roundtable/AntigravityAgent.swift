@@ -22,7 +22,8 @@ final class AntigravityAgent: InProcessAgent {
     func consume(_ line: String) {}
     func cancel() { wasCancelled = true }
 
-    static let home = NSHomeDirectory() + "/.gemini/antigravity"
+    nonisolated static let home = NSHomeDirectory() + "/.gemini/antigravity"
+    nonisolated static let aliases: Set<String> = ["pro", "flash"]
     static let agentapi = home + "/bin/agentapi"
 
     func run(prompt: String, mode: TurnMode, repo: URL, onUpdate: @escaping () -> Void) async {
@@ -38,7 +39,9 @@ final class AntigravityAgent: InProcessAgent {
         var env = Shell.environment()
         env["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:\(daemon.port)"
         env["ANTIGRAVITY_CSRF_TOKEN"] = daemon.token
-        let model = Prefs.model(.gemini).isEmpty ? "pro" : Prefs.model(.gemini)
+        // agentapi honors only these aliases (pro = Gemini 4 Carbon Medium, flash = Hydrogen Medium
+        // on Antigravity 2.37.0); anything else silently falls back to Hydrogen.
+        let model = AntigravityAgent.aliases.contains(Prefs.model(.gemini)) ? Prefs.model(.gemini) : "pro"
         let title = "Roundtable · \(repo.lastPathComponent)"
 
         activity = "starting Antigravity conversation"
@@ -106,11 +109,39 @@ final class AntigravityAgent: InProcessAgent {
         onUpdate()
     }
 
+    /// Model labels and ids offered by the running Antigravity (GetCascadeModelConfigData).
+    nonisolated static func listModels() async -> (models: [(label: String, id: String)], error: String?) {
+        guard let d = daemon(),
+              let url = URL(string: "http://127.0.0.1:\(d.port)/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData") else {
+            return ([], "Antigravity is not running.")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(d.token, forHTTPHeaderField: "x-codeium-csrf-token")
+        req.httpBody = Data("{}".utf8)
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let configs = o["clientModelConfigs"] as? [[String: Any]] else {
+                return ([], "Unexpected reply: \(String(decoding: data, as: UTF8.self).prefix(200))")
+            }
+            let models: [(label: String, id: String)] = configs.compactMap { c in
+                guard let label = c["label"] as? String, let m = c["modelOrAlias"] as? [String: Any],
+                      let id = (m["model"] as? String) ?? (m["alias"] as? String) else { return nil }
+                return (label, id)
+            }
+            return (models, models.isEmpty ? "Antigravity listed no models." : nil)
+        } catch {
+            return ([], error.localizedDescription)
+        }
+    }
+
     // MARK: Daemon discovery
 
     struct Daemon { let port: Int; let token: String }
 
-    static func daemon() -> Daemon? {
+    nonisolated static func daemon() -> Daemon? {
         let dir = home + "/daemon"
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
         let candidates = files.filter { $0.hasPrefix("hub_") && $0.hasSuffix(".json") }
@@ -126,7 +157,7 @@ final class AntigravityAgent: InProcessAgent {
         return nil
     }
 
-    private static func mtime(_ p: String) -> Date? {
+    nonisolated private static func mtime(_ p: String) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: p))?[.modificationDate] as? Date
     }
 

@@ -257,6 +257,7 @@ struct SettingsView: View {
     @AppStorage("model.claude") var claudeModel = ""
     @AppStorage("model.gemini") var geminiModel = ""
     @AppStorage("gemini.backend") var geminiBackend = "antigravity"
+
     @AppStorage("extraArgs.claude") var claudeArgs = ""
     @AppStorage("extraArgs.gemini") var geminiArgs = ""
     @AppStorage("extraArgs.mistral") var mistralArgs = ""
@@ -285,8 +286,18 @@ struct SettingsView: View {
                         Text("Antigravity app").tag("antigravity")
                         Text("Gemini CLI").tag("cli")
                     }
-                    TextField("Model", text: $geminiModel,
-                              prompt: Text(geminiBackend == "cli" ? "default (e.g. gemini-2.5-pro)" : "pro (or flash, flash_lite, a model id)"))
+                    if geminiBackend == "cli" {
+                        TextField("Model", text: $geminiModel, prompt: Text("default (e.g. gemini-2.5-pro)"))
+                    } else {
+                        Picker("Model", selection: Binding(
+                            get: { AntigravityAgent.aliases.contains(geminiModel) ? geminiModel : "pro" },
+                            set: { geminiModel = $0 })) {
+                            Text("Gemini 4 Carbon (Medium)").tag("pro")
+                            Text("Gemini 4 Hydrogen (Medium)").tag("flash")
+                        }
+                        Text("Antigravity's agentapi accepts only these two choices; other models and thinking levels (such as Carbon High) are ignored and fall back to Hydrogen.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if geminiBackend != "cli" {
                         Text("Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -351,3 +362,4 @@ struct SettingsView: View {
         .frame(width: 600, height: 680)
     }
 }
+
