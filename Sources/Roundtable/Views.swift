@@ -1,56 +1,8 @@
 import SwiftUI
 import AppKit
 
-struct ContentView: View {
-    @EnvironmentObject var o: Orchestrator
-    @AppStorage("showGraph") private var showGraph = true
-
-    var body: some View {
-        HSplitView {
-            if showGraph {
-                GraphPane()
-                    .frame(minWidth: 420, idealWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
-            }
-            Group {
-                if o.repo == nil {
-                    VStack(spacing: 14) {
-                        Image(systemName: "person.3.sequence").font(.system(size: 44)).foregroundStyle(.secondary)
-                        Text("Open the folder of a paper (a git clone of your Overleaf project).")
-                            .foregroundStyle(.secondary)
-                        Button("Open Paper…") { o.chooseProject() }.keyboardShortcut("o")
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ChatView()
-                }
-            }
-            .frame(minWidth: 440, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button { withAnimation { showGraph.toggle() } } label: {
-                    Label("Graph", systemImage: "sidebar.left")
-                }
-                .help(showGraph ? "Hide the interaction graph" : "Show the interaction graph")
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { o.chooseProject() } label: { Label("Open", systemImage: "folder") }
-                    .help("Open another paper")
-                Button { Task { await o.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
-                    .help("git pull --rebase from Overleaf")
-                    .disabled(!o.isGitRepo || o.running)
-                Button { o.syncAndPush() } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                    .help("Commit DISCUSSION.md, pull --rebase, then push after you confirm")
-                    .disabled(!o.isGitRepo || o.running)
-            }
-        }
-        .navigationTitle(o.repo?.lastPathComponent ?? "Roundtable")
-        .navigationSubtitle(o.branch.isEmpty ? "" : "on \(o.branch)")
-    }
-}
-
-struct ChatView: View {
+/// Stub: the transcript column (replaced by the redesign).
+struct TranscriptColumn: View {
     @EnvironmentObject var o: Orchestrator
 
     var body: some View {
@@ -83,13 +35,12 @@ struct ChatView: View {
                 .onChange(of: o.messages.last?.text) { _, _ in proxy.scrollTo("bottom") }
                 .onAppear { proxy.scrollTo("bottom") }
             }
-            Divider()
-            Composer()
         }
+        .background(Theme.paperBG)
     }
 }
 
-extension ChatView {
+extension TranscriptColumn {
     /// Messages shown at full opacity: the newest one and any still streaming
     /// (models briefed in parallel stream side by side). Everything earlier is dimmed.
     var currentIDs: Set<ChatMessage.ID> {
@@ -225,207 +176,6 @@ struct MessageRow: View {
     private func markdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
-    }
-}
-
-struct Composer: View {
-    @EnvironmentObject var o: Orchestrator
-    @State private var draft = ""
-    @AppStorage("composerMode") private var modeRaw = TurnMode.discuss.rawValue
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(mentionTags, id: \.self) { tag in
-                    Button(tag) { draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + tag + " " }
-                        .buttonStyle(.bordered).controlSize(.small)
-                }
-                Spacer()
-                Picker("", selection: $modeRaw) {
-                    Label("Discuss", systemImage: "bubble.left.and.bubble.right").tag(TurnMode.discuss.rawValue)
-                    Label("Edit", systemImage: "pencil").tag(TurnMode.edit.rawValue)
-                }
-                .pickerStyle(.segmented).frame(width: 170).labelsHidden()
-                .help("Discuss: models read only. Edit: the block marked May edit files edits .tex/.bib; the app compiles and commits.")
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $draft)
-                        .font(.body)
-                        .frame(height: 76)
-                        .scrollContentBackground(.hidden)
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
-                    if draft.isEmpty {
-                        Text("Message the group… (⌘↩ to send)")
-                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 10)
-                            .allowsHitTesting(false)
-                    }
-                }
-                VStack(spacing: 6) {
-                    if o.running {
-                        Button(role: .destructive) { o.stop() } label: { Label("Stop", systemImage: "stop.fill") }
-                            .keyboardShortcut(".", modifiers: .command)
-                    } else {
-                        Button {
-                            o.send(draft, mode: TurnMode(rawValue: modeRaw) ?? .discuss)
-                            draft = ""
-                        } label: { Label("Send", systemImage: "paperplane.fill") }
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Continue") { o.continueDiscussion() }
-                            .help("Let the models keep talking without a new message from you")
-                            .disabled(o.messages.isEmpty)
-                    }
-                }
-                .frame(width: 96)
-            }
-            if TurnMode(rawValue: modeRaw) == .edit {
-                Text(o.graph.editor.map { "Edit mode: \($0.agentName) may edit .tex and .bib files; the others read. Each edit turn is compiled and committed under the model's name." } ?? "Edit mode: no model may edit files. Select a block in the graph and tick May edit files.")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-        }
-        .padding(12)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    /// Quick @mentions for the models that get the human's messages.
-    private var mentionTags: [String] {
-        let kids = o.graph.youChildren
-        return kids.map { "@" + $0.agentName } + (kids.count > 1 ? ["@all"] : [])
-    }
-}
-
-private func ctxRow(_ name: String, _ v: Binding<Int>) -> some View {
-    Picker(name, selection: v) {
-        ForEach([128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000], id: \.self) { n in
-            Text(n >= 1_000_000 ? "\(n / 1_000_000)M" : "\(n / 1000)K").tag(n)
-        }
-    }
-}
-
-struct SettingsView: View {
-    @AppStorage("humanName") var humanName = ""
-    @AppStorage("model.claude") var claudeModel = ""
-    @AppStorage("model.gemini") var geminiModel = ""
-    @AppStorage("gemini.backend") var geminiBackend = "cli"
-
-    @AppStorage("extraArgs.claude") var claudeArgs = ""
-    @AppStorage("extraArgs.gemini") var geminiArgs = ""
-    @AppStorage("extraArgs.mistral") var mistralArgs = ""
-    @AppStorage("groundRules") var groundRules = ""
-    @AppStorage("effort.claude") var claudeEffort = "max"
-    @AppStorage("local.thinking") var localThinking = true
-    @AppStorage("context.claude") var ctxClaude = 1_000_000
-    @AppStorage("context.gemini") var ctxGemini = 1_000_000
-    @AppStorage("context.mistral") var ctxMistral = 1_000_000
-    @AppStorage("context.local") var ctxLocal = 256_000
-    @AppStorage("local.url") var localURL = ""
-    @AppStorage("local.model") var localModel = ""
-    @State private var localKey = Keychain.get(account: "local-api-key") ?? ""
-    @State private var savedLocalKey = false
-    @State private var fetchedModels: [String] = []
-    @State private var fetchError: String?
-    @State private var mistralKey = Keychain.get(account: "mistral-api-key") ?? ""
-    @State private var savedKey = false
-
-    var body: some View {
-        TabView {
-            Form {
-                TextField("Your name", text: $humanName, prompt: Text(Prefs.defaultHumanName))
-                Section("Claude (Claude Code CLI, your Anthropic subscription)") {
-                    TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
-                    Picker("Effort", selection: $claudeEffort) {
-                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                    }
-                    TextField("Extra arguments", text: $claudeArgs)
-                }
-                Section("Gemini") {
-                    Picker("Connect through", selection: $geminiBackend) {
-                        Text("Antigravity app (experimental)").tag("antigravity")
-                        Text("Gemini CLI").tag("cli")
-                    }
-                    if geminiBackend == "cli" {
-                        TextField("Model", text: $geminiModel, prompt: Text("default (e.g. gemini-2.5-pro)"))
-                    } else {
-                        Picker("Model", selection: Binding(
-                            get: { AntigravityAgent.aliases.contains(geminiModel) ? geminiModel : "pro" },
-                            set: { geminiModel = $0 })) {
-                            Text("Gemini 4 Carbon (Medium)").tag("pro")
-                            Text("Gemini 4 Hydrogen (Medium)").tag("flash")
-                        }
-                        Text("Antigravity's agentapi accepts only these two choices; other models and thinking levels (such as Carbon High) are ignored and fall back to Hydrogen.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if geminiBackend != "cli" {
-                        Text("Experimental: this uses Antigravity's undocumented local interface, which an Antigravity update can break. Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    TextField("Extra arguments", text: $geminiArgs)
-                }
-                Section("Mistral (Mistral Vibe CLI)") {
-                    Text("Vibe uses its own login, and the model, thinking level and compaction threshold in ~/.vibe/config.toml (active_model). An API key stored here is passed to Vibe as MISTRAL_API_KEY.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        SecureField("Mistral API key (optional)", text: $mistralKey)
-                        Button(savedKey ? "Saved" : "Save to Keychain") {
-                            Keychain.set(mistralKey, account: "mistral-api-key"); savedKey = true
-                        }
-                    }
-                    TextField("Extra arguments", text: $mistralArgs)
-                }
-                Section("Qwen (local model, OpenAI-compatible server)") {
-                    TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
-                    HStack {
-                        TextField("Model", text: $localModel, prompt: Text("model id (use Fetch models)"))
-                        Menu(fetchedModels.isEmpty ? "Fetch models" : "Choose") {
-                            ForEach(fetchedModels, id: \.self) { m in Button(m) { localModel = m } }
-                        } primaryAction: {
-                            Task {
-                                let r = await LocalAgent.listModels()
-                                fetchedModels = r.ids
-                                fetchError = r.error
-                                if r.ids.count == 1 { localModel = r.ids[0] }
-                            }
-                        }
-                        .fixedSize()
-                    }
-                    if let fetchError { Text(fetchError).font(.caption).foregroundStyle(.orange) }
-                    Toggle("Ask for thinking (enable_thinking)", isOn: $localThinking)
-                    HStack {
-                        SecureField("API key (only if the server needs one)", text: $localKey)
-                        Button(savedLocalKey ? "Saved" : "Save to Keychain") {
-                            Keychain.set(localKey, account: "local-api-key"); savedLocalKey = true
-                        }
-                    }
-                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Add Qwen to the interaction graph to use it.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section("Context windows (tokens)") {
-                    ctxRow("Claude", $ctxClaude)
-                    ctxRow("Gemini", $ctxGemini)
-                    ctxRow("Mistral", $ctxMistral)
-                    ctxRow("Qwen", $ctxLocal)
-                    Text("Each turn sends up to 60% of the window (at about 3 characters per token) as conversation history, plus the paper for Gemini; the rest is left for files the model reads, its thinking and its reply.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .formStyle(.grouped)
-            .tabItem { Label("Participants", systemImage: "person.3") }
-
-            VStack(alignment: .leading) {
-                Text("Ground rules sent to every model on every turn.").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: Binding(get: { groundRules.isEmpty ? Prefs.defaultGroundRules : groundRules },
-                                         set: { groundRules = $0 }))
-                    .font(.system(.body, design: .monospaced))
-                Button("Restore default") { groundRules = "" }
-            }
-            .padding()
-            .tabItem { Label("Ground rules", systemImage: "list.bullet.rectangle") }
-        }
-        .frame(width: 600, height: 680)
     }
 }
 

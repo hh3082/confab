@@ -38,6 +38,17 @@ final class Orchestrator: ObservableObject {
     /// Arrows along which work is in flight (drawn animated in the graph pane).
     @Published var liveEdges: Set<InteractionGraph.Edge> = []
 
+    /// Presets use the models in the graph, or all four if fewer than two are there.
+    var presetModels: [Speaker] {
+        let on = Speaker.agents.filter { graph.contains($0) }
+        return on.count >= 2 ? on : Speaker.agents
+    }
+
+    /// Rebuilds the graph from a preset (block positions come from the preset).
+    func applyPreset(_ p: InteractionGraph.Preset) {
+        graph = InteractionGraph.make(p, models: presetModels)
+    }
+
     private var currentProcs: [StreamingProcess] = []
     private var currentLocals: [InProcessAgent] = []
     private var stopRequested = false

@@ -20,6 +20,29 @@ enum Main {
             }
             RunLoop.main.run()
         }
+        if let i = args.firstIndex(of: "--check-math"), i + 1 < args.count {
+            // Every math span in a DISCUSSION.md must render verbatim.
+            let msgs = DiscussionFile(repo: URL(fileURLWithPath: args[i + 1])).load().map(\.text)
+            let (n, spans, fails) = RichText.selfCheck(msgs)
+            print("\(n) messages, \(spans) math spans, \(fails.count) failures")
+            for f in fails.prefix(10) { print("FAIL: \(f)") }
+            exit(fails.isEmpty ? 0 : 1)
+        }
+        if args.contains("--check-render") {
+            let fails = RichText.renderSelfCheck()
+            print("render self-check: \(fails.count) failures")
+            for f in fails.prefix(20) { print("FAIL: \(f)") }
+            exit(fails.isEmpty ? 0 : 1)
+        }
+        if args.contains("--board-check") {
+            var fails: [String] = []
+            for p in [InteractionGraph.Preset.round, .lead(.claude), .review] {
+                fails += BoardTransform.selfCheck(InteractionGraph.make(p, models: Speaker.agents))
+            }
+            print("board self-check: \(fails.count) failures")
+            for f in fails.prefix(20) { print("FAIL: \(f)") }
+            exit(fails.isEmpty ? 0 : 1)
+        }
         if let i = args.firstIndex(of: "--headless"), args.count >= i + 4 {
             let repo = URL(fileURLWithPath: args[i + 1])
             let mode = TurnMode(rawValue: args[i + 2]) ?? .discuss

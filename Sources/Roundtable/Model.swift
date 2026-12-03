@@ -17,17 +17,6 @@ enum Speaker: String, CaseIterable, Codable, Hashable {
         }
     }
 
-    var color: Color {
-        switch self {
-        case .claude: return Color(red: 0.80, green: 0.47, blue: 0.33)
-        case .gemini: return Color(red: 0.26, green: 0.52, blue: 0.96)
-        case .mistral: return Color(red: 0.98, green: 0.55, blue: 0.10)
-        case .local: return Color(red: 0.55, green: 0.35, blue: 0.85)
-        case .system: return .secondary
-        case .human: return Color(red: 0.25, green: 0.60, blue: 0.40)
-        }
-    }
-
     var isAgent: Bool { Speaker.agents.contains(self) }
 
     /// Map a name written in DISCUSSION.md back to a speaker.

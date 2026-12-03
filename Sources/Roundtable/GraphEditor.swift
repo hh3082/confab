@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 
 /// The left pane: the interaction graph, editable in place and showing who is working.
-struct GraphPane: View {
+/// Stub: the graph column (replaced by the redesign).
+struct GraphColumn: View {
     @EnvironmentObject var o: Orchestrator
     @AppStorage("roundLimit") private var roundLimit = 3
     @State private var selNode: Speaker?
@@ -75,14 +76,10 @@ struct GraphPane: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
-    /// Presets use the models on the canvas, or all four if fewer than two are there.
-    private var presetModels: [Speaker] {
-        let on = Speaker.agents.filter { o.graph.contains($0) }
-        return on.count >= 2 ? on : Speaker.agents
-    }
+    private var presetModels: [Speaker] { o.presetModels }
 
     private func apply(_ p: InteractionGraph.Preset) {
-        o.graph = InteractionGraph.make(p, models: presetModels)
+        o.applyPreset(p)
         selNode = nil
         selEdge = nil
         hint = nil
