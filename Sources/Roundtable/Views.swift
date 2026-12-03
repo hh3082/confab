@@ -92,7 +92,7 @@ struct TranscriptColumn: View {
     private var reading: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 20) {
                     if o.messages.isEmpty {
                         Text("No discussion yet. Your message goes to the models connected to You in the graph on the left; @Name sends it to one of them.")
                             .font(.system(size: 13))

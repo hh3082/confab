@@ -19,15 +19,19 @@ final class RoundtableSplitController: NSSplitViewController {
     private var placed = false
     private var observer: NSObjectProtocol?
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        // First launch (no saved widths): place the dividers once the split view has the
+        // window's real width.
+        guard !placed, splitView.bounds.width > 800 else { return }
+        placed = true
+        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.autosave)") == nil {
+            DispatchQueue.main.async { [weak self] in self?.reset() }
+        }
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
-        if !placed {
-            placed = true
-            if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.autosave)") == nil {
-                // After the first layout pass, when the split view has its final width.
-                DispatchQueue.main.async { [weak self] in self?.reset() }
-            }
-        }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(forName: .roundtableResetColumns, object: nil, queue: .main) { [weak self] _ in
                 self?.reset()

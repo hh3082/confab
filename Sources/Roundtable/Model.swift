@@ -83,9 +83,12 @@ enum Prefs {
     /// Rounds per loop: rounds of briefs per model and extra turns from @mentions per
     /// conversation. nil means no limit; the per-message turn backstop still applies.
     static var roundLimit: Int? {
-        let v = d.object(forKey: "roundLimit") as? Int ?? max(1, followUps)
+        let v = d.object(forKey: "roundLimit") as? Int ?? roundLimitDefault
         return v <= 0 ? nil : v
     }
+    /// The value @AppStorage("roundLimit") falls back to when the key is unset (carries over
+    /// the old follow-ups setting).
+    static var roundLimitDefault: Int { max(1, followUps) }
     static func roundLimitLabel(_ v: Int) -> String { v <= 0 ? "No limit" : "\(v)" }
 
     static var groundRules: String {

@@ -66,7 +66,7 @@ enum Main {
                     let renderer = ImageRenderer(content: GraphCanvas(g: .constant(o.graph), selNode: .constant(nil), selEdge: .constant(nil),
                                                                   hint: .constant(nil), status: [.claude: "reading main.tex"], queued: [.local],
                                                                   liveEdges: Set(o.graph.edges.filter { $0.from == .claude }.prefix(1)), animate: false)
-                        .padding(20).background(Color(nsColor: .underPageBackgroundColor)))
+                        .frame(width: 864, height: 594))
                     renderer.scale = 2
                     if let img = renderer.nsImage, let tiff = img.tiffRepresentation,
                        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {

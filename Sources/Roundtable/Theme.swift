@@ -106,6 +106,10 @@ struct ValueMenu<Content: View>: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .menuIndicator(.visible)
+                // An explicit tint makes AppKit draw a white label on a tinted bezel, and the
+                // bezel loses its fill when the window is inactive: the label then disappears
+                // in light mode. Use the standard gray bezel.
+                .tint(nil)
                 .fixedSize()
         }
     }
