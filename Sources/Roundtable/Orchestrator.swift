@@ -93,6 +93,8 @@ final class Orchestrator: ObservableObject {
     /// Set by the window: how to open another project (in place when this window is empty,
     /// otherwise in a new tab).
     var requestOpen: ((URL) -> Void)?
+    /// Round summaries for this project (on-device model; never sent to the paid models).
+    let summarizer = Summarizer()
     /// Arrows along which work is in flight (drawn animated in the graph pane).
     @Published var liveEdges: Set<InteractionGraph.Edge> = []
 
@@ -144,6 +146,7 @@ final class Orchestrator: ObservableObject {
         }
         duplicateOf = nil
         repo = url
+        summarizer.setProject(url)
         if !Orchestrator.headless {
             Prefs.lastProject = url.path
             Prefs.noteRecent(url.path)
@@ -385,6 +388,8 @@ final class Orchestrator: ObservableObject {
             if self.stopRequested { self.system("Stopped by \(Prefs.humanName).") }
             self.releaseTree()
             self.scanDocuments()   // files may have changed during the run (and the Focus list)
+            // Summarize the round that just finished, in the background.
+            if let last = Round.split(self.messages).last { self.summarizer.request(last.replies) }
             self.queue.removeAll()
             self.liveEdges.removeAll()
             self.running = false

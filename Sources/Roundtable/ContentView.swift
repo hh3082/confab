@@ -22,6 +22,7 @@ struct ProjectWindow: View {
         ContentView()
             .environmentObject(o)
             .environmentObject(ws)
+            .environmentObject(o.summarizer)
             .focusedSceneObject(o)
             .focusedSceneObject(ws)
             .background(WindowConfigurator(running: o.running) { [weak o, weak ws] w in

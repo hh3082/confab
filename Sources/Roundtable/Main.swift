@@ -28,6 +28,35 @@ enum Main {
             for f in fails.prefix(10) { print("FAIL: \(f)") }
             exit(fails.isEmpty ? 0 : 1)
         }
+        if let i = args.firstIndex(of: "--summarize"), i + 1 < args.count {
+            // Print the last rounds of a project's discussion as summaries (cache untouched).
+            Task { @MainActor in
+                Summarizer.noCache = true
+                let repo = URL(fileURLWithPath: args[i + 1])
+                let rounds = Round.split(DiscussionFile(repo: repo).load())
+                let s = Summarizer()
+                s.setProject(repo)
+                print("on-device model: \(OnDeviceModel.unavailableReason ?? "available")")
+                for r in rounds.suffix(2) {
+                    print("\n=== Round: \(r.human.map { String($0.text.prefix(80)) } ?? "(no message from you)")")
+                    for d in r.replies.flatMap({ DirectedLine.lines(in: $0, human: Prefs.humanName) }) {
+                        print("TO YOU (\(d.message.name)): \(d.text.prefix(300))")
+                    }
+                    for m in r.replies where !m.isError {
+                        var text = OnDeviceModel.firstSentences(m.text, human: Prefs.humanName), how = "first sentences"
+                        if OnDeviceModel.unavailableReason == nil {
+                            let t0 = Date()
+                            if let t = try? await OnDeviceModel.summarize(m.text, speaker: m.name) {
+                                text = t; how = String(format: "model, %.1f s, %d chars in", Date().timeIntervalSince(t0), m.text.count)
+                            }
+                        }
+                        print("- \(m.name) [\(how)]: \(text)")
+                    }
+                }
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         if args.contains("--check-docs") {
             let fails = ProjectScan.selfCheck()
             print("documents self-check: \(fails.count) failures")

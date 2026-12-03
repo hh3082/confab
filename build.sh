@@ -2,6 +2,16 @@
 # Build Roundtable.app and install it to ~/Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Xcode's SDK has Apple's on-device model (round summaries). Use it when Xcode is installed and
+# its license has been accepted; otherwise build with the Command Line Tools (summaries then
+# fall back to each reply's first sentences).
+XCODE_DEV=/Applications/Xcode.app/Contents/Developer
+if [ -d "$XCODE_DEV" ] && DEVELOPER_DIR="$XCODE_DEV" xcrun swift --version >/dev/null 2>&1; then
+  export DEVELOPER_DIR="$XCODE_DEV"
+  echo "Building with Xcode (on-device summaries on)"
+else
+  echo "Building with the Command Line Tools (on-device summaries off; accept the Xcode license to turn them on)"
+fi
 swift build -c release
 APP=build/Roundtable.app
 rm -rf "$APP"

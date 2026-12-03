@@ -4,6 +4,10 @@ import AppKit
 /// The discussion: a header band, the banner, and the messages in a centered reading column.
 struct TranscriptColumn: View {
     @EnvironmentObject var o: Orchestrator
+    @EnvironmentObject var summarizer: Summarizer
+    /// "summary": each finished round as a summary card (replies open in place); "full": every
+    /// message in full.
+    @AppStorage("transcriptView") private var view = "summary"
     @EnvironmentObject var ws: WindowState
     @AppStorage("textSize") private var textSize = 14.0
     @AppStorage("dimEarlier") private var dimEarlier = true
@@ -51,6 +55,15 @@ struct TranscriptColumn: View {
             .lineLimit(1)
             Spacer(minLength: 8)
             if o.repo != nil {
+                Picker("View", selection: $view) {
+                    Text("Summary").tag("summary")
+                    Text("Full").tag("full")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+                .help("Summary: each finished round as a short summary, with lines addressed to you quoted exactly. Full: every message.")
                 Button { o.revealDiscussion() } label: {
                     Label("Show DISCUSSION.md", systemImage: "doc.plaintext")
                         .labelStyle(.titleAndIcon)
@@ -115,12 +128,30 @@ struct TranscriptColumn: View {
                             }
                             let current = currentIDs
                             let handoffs = handoffMemo.handoffs(o.messages, graph: o.graph)
-                            ForEach(o.messages) { m in
-                                MessageRow(message: m, dimmed: dimEarlier && !current.contains(m.id),
-                                           handoffs: handoffs[m.id] ?? .none)
-                                    // Rows whose inputs did not change are not redrawn.
-                                    .equatable()
-                                    .id(m.id)
+                            if view == "summary" {
+                                let rounds = Round.split(o.messages)
+                                ForEach(Array(rounds.enumerated()), id: \.element.id) { i, r in
+                                    if let h = r.human {
+                                        MessageRow(message: h, handoffs: handoffs[h.id] ?? .none).id(h.id)
+                                    }
+                                    // The round still running is shown in full, as it streams.
+                                    let live = (o.running && i == rounds.count - 1) || r.replies.contains { $0.isStreaming }
+                                    if live {
+                                        ForEach(r.replies + r.notes) { m in
+                                            MessageRow(message: m, handoffs: handoffs[m.id] ?? .none).id(m.id)
+                                        }
+                                    } else if !r.replies.isEmpty || !r.notes.isEmpty {
+                                        RoundSummaryCard(round: r)
+                                    }
+                                }
+                            } else {
+                                ForEach(o.messages) { m in
+                                    MessageRow(message: m, dimmed: dimEarlier && !current.contains(m.id),
+                                               handoffs: handoffs[m.id] ?? .none)
+                                        // Rows whose inputs did not change are not redrawn.
+                                        .equatable()
+                                        .id(m.id)
+                                }
                             }
                         }
                         // The bottom sentinel is the column's 24 pt bottom padding, so scrolling to
