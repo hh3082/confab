@@ -46,7 +46,7 @@ enum SummaryAB {
             guard let text = try? String(contentsOfFile: "\(dir)/\(file)", encoding: .utf8) else { print("missing \(file)"); continue }
             print("\n######## \(who) (\(text.count) chars)")
             let variants: [(String, String, String)] = [
-                ("B current prompt, whole message", OnDeviceModel.instructions, "Message from \(who). Refer to \(who) by name.\n\n\(text)"),
+                ("B current prompt, whole message", OnDeviceModel.instructions(for: who), "Message from \(who). Refer to \(who) by name.\n\n\(text)"),
                 ("C neutral prompt, whole message", neutral, "Message from \(who).\n\n\(text)"),
                 ("D extractive, whole message", extractive, text),
             ]

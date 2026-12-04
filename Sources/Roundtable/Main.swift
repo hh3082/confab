@@ -12,6 +12,53 @@ enum Main {
             Task { print(await LocalAgent.probe()); exit(0) }
             RunLoop.main.run()
         }
+        if args.contains("--check-summaries") {
+            // The name backstop: a summary that opens with the wrong model's name is fixed at
+            // sentence starts; other models named inside sentences are left alone.
+            let cases: [(String, String, String)] = [
+                ("Claude found the bound. Claude checked line 4.", "Qwen", "Qwen found the bound. Qwen checked line 4."),
+                ("Qwen found that Claude checked Y.", "Qwen", "Qwen found that Claude checked Y."),
+                ("Claude found the bound. Gemini's note is right.", "Qwen", "Qwen found the bound. Gemini's note is right."),
+                ("The author found X.", "Gemini", "Gemini found X."),
+                ("Claude\u{2019}s check holds. Claude found Y.", "Mistral", "Mistral\u{2019}s check holds. Mistral found Y."),
+            ]
+            var fails = 0
+            for (input, speaker, want) in cases {
+                let got = OnDeviceModel.named(input, speaker)
+                if got != want { print("FAIL: \(input) [\(speaker)] -> \(got)"); fails += 1 }
+            }
+            print("summary name check: \(fails) failures")
+            exit(fails == 0 ? 0 : 1)
+        }
+        if let i = args.firstIndex(of: "--resummarize"), i + 1 < args.count {
+            // Summarize the replies not written by Claude afresh (no cache), at most 8, and print
+            // each with its speaker; for checking that summaries name the right model.
+            Task { @MainActor in
+                let repo = URL(fileURLWithPath: args[i + 1])
+                print("on-device model: \(OnDeviceModel.unavailableReason ?? "available")")
+                let replies = DiscussionFile(repo: repo).load().filter { $0.speaker.isAgent && $0.speaker != .claude && !$0.isError }
+                for m in replies.suffix(8) {
+                    let t = (try? await OnDeviceModel.summarize(m.text, speaker: m.name)) ?? "(failed)"
+                    print("[\(m.name)] \(t.prefix(220).replacingOccurrences(of: "\n", with: " "))")
+                }
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
+        if let i = args.firstIndex(of: "--dump-summaries"), i + 1 < args.count {
+            // Each reply's cached summary, with the reply's speaker (read only).
+            Task { @MainActor in
+                let repo = URL(fileURLWithPath: args[i + 1])
+                let s = Summarizer()
+                s.setProject(repo)
+                for m in DiscussionFile(repo: repo).load() where m.speaker.isAgent {
+                    let sum = s.summary(for: m)
+                    print("[\(m.name) / \(m.speaker.rawValue)] \(sum.method): \(sum.text.prefix(160).replacingOccurrences(of: "\n", with: " "))")
+                }
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         if let i = args.firstIndex(of: "--check-tex"), i + 1 < args.count {
             // Typeset every math span in a project's DISCUSSION.md with TeX; report what fell back.
             Task { @MainActor in exit(await MathTeX.selfCheck(repo: URL(fileURLWithPath: args[i + 1])) ? 0 : 1) }

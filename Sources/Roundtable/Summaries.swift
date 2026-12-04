@@ -142,18 +142,24 @@ enum OnDeviceModel {
     }
 
     /// What was not verified is quoted exactly from the reply instead, so the model is asked
-    /// only for the findings (it once reported a settled step as unverified).
-    static let instructions = """
-    You summarize one message from a discussion between AI co-authors and a human author about a LaTeX mathematics paper. \
-    Write at most three plain sentences: what the author of the message found or claims, and what they checked. \
-    Refer to the author by the name given with the message, repeating the name (for example "Claude found ... Claude checked ..."). \
-    Never write "the author", "they" or "the message". \
-    Do not say what they did not verify or could not check; that is shown separately. \
-    Keep any LaTeX, file names and line numbers exactly as written. \
-    Do not add opinions, praise or a preamble, and do not use bullet points.
-    """
+    /// only for the findings (it once reported a settled step as unverified). The writer's name
+    /// is put into the instructions themselves: an example with a fixed name ("Claude found
+    /// ...") made the model credit other models' replies to Claude.
+    static func instructions(for speaker: String) -> String {
+        """
+        You summarize one message from a discussion between AI co-authors and a human author about a LaTeX mathematics paper. \
+        The message was written by \(speaker). \
+        Write at most three plain sentences: what \(speaker) found or claims, and what \(speaker) checked. \
+        Start with \(speaker)'s name and repeat it ("\(speaker) found ... \(speaker) checked ..."). \
+        Other names in the message are people \(speaker) is talking about, not the writer. \
+        Never write "the author", "they" or "the message". \
+        Do not say what \(speaker) did not verify or could not check; that is shown separately. \
+        Keep any LaTeX, file names and line numbers exactly as written. \
+        Do not add opinions, praise or a preamble, and do not use bullet points.
+        """
+    }
     /// Changes when the instructions change, so older cached summaries are made again.
-    static let promptVersion = "v4"
+    static let promptVersion = "v5"
 
     /// A two-to-three-sentence summary. Long messages are summarized in parts first.
     static func summarize(_ text: String, speaker: String) async throws -> String {
@@ -161,13 +167,13 @@ enum OnDeviceModel {
         guard #available(macOS 26.0, *) else { throw SummaryError.unavailable }
         let chunks = chunk(text, limit: 4500)
         if chunks.count == 1 {
-            return named(atMostThree(try await ask("Message from \(speaker). Refer to \(speaker) by name.\n\n\(chunks[0])", maxTokens: 170)), speaker)
+            return named(atMostThree(try await ask("Message from \(speaker):\n\n\(chunks[0])", speaker: speaker, maxTokens: 170)), speaker)
         }
         var parts: [String] = []
         for (i, c) in chunks.enumerated() {
-            parts.append(try await ask("Part \(i + 1) of \(chunks.count) of a message from \(speaker). Summarize this part in one or two sentences, referring to \(speaker) by name.\n\n\(c)", maxTokens: 140))
+            parts.append(try await ask("Part \(i + 1) of \(chunks.count) of a message from \(speaker). Summarize this part in one or two sentences.\n\n\(c)", speaker: speaker, maxTokens: 140))
         }
-        return named(atMostThree(try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message, referring to \(speaker) by name.\n\n" + parts.joined(separator: "\n"), maxTokens: 170)), speaker)
+        return named(atMostThree(try await ask("These are summaries of the parts of one message from \(speaker), in order. Combine them into one summary of the whole message.\n\n" + parts.joined(separator: "\n"), speaker: speaker, maxTokens: 170)), speaker)
         #else
         throw SummaryError.unavailable
         #endif
@@ -175,19 +181,30 @@ enum OnDeviceModel {
 
     #if canImport(FoundationModels)
     @available(macOS 26.0, *)
-    private static func ask(_ prompt: String, maxTokens: Int) async throws -> String {
-        let session = LanguageModelSession(instructions: instructions)
+    private static func ask(_ prompt: String, speaker: String, maxTokens: Int) async throws -> String {
+        let session = LanguageModelSession(instructions: instructions(for: speaker))
         let r = try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.2, maximumResponseTokens: maxTokens))
         return r.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     #endif
 
-    /// Backstop for the instruction to use the name: "the author" becomes the model's name.
+    /// Backstops for the instruction to use the writer's name: "the author" becomes the name,
+    /// and when the summary opens with another model's name (it credits the reply to the wrong
+    /// model), that name is replaced by the writer's at the start of every sentence. Other
+    /// models named inside a sentence are left alone.
     static func named(_ text: String, _ speaker: String) -> String {
-        text.replacingOccurrences(of: "The author's", with: "\(speaker)'s")
+        var t = text.replacingOccurrences(of: "The author's", with: "\(speaker)'s")
             .replacingOccurrences(of: "the author's", with: "\(speaker)'s")
             .replacingOccurrences(of: "The author", with: speaker)
             .replacingOccurrences(of: "the author", with: speaker)
+        let others = Speaker.agents.map(\.agentName).filter { $0 != speaker }
+        guard let wrong = others.first(where: { t.hasPrefix($0 + " ") || t.hasPrefix($0 + "'s ") || t.hasPrefix($0 + "\u{2019}s ") }) else { return t }
+        let parts = sentences(t)
+        t = parts.map { s in
+            s.hasPrefix(wrong + " ") || s.hasPrefix(wrong + "'s ") || s.hasPrefix(wrong + "\u{2019}s ")
+                ? speaker + s.dropFirst(wrong.count) : s
+        }.joined(separator: " ")
+        return t
     }
 
     /// The first three sentences of the model's answer (it sometimes writes more).
