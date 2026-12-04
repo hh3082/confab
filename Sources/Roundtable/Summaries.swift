@@ -426,7 +426,7 @@ struct RoundSummaryCard: View {
         .onAppear {
             summarizer.request(round.replies)
             // ROUNDTABLE_TEST_EXPAND: open every reply (layout checks).
-            if ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_EXPAND"] != nil { expanded = Set(round.replies.map(\.id)) }
+            if !(ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_EXPAND"] ?? "").isEmpty { expanded = Set(round.replies.map(\.id)) }
             // ROUNDTABLE_TEST_FOLD=<text>: in the round whose message contains <text>, fold the
             // last reply three seconds later, as its end button would.
             if let probe = ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_FOLD"], !probe.isEmpty,
@@ -536,5 +536,6 @@ struct RoundSummaryCard: View {
             text = "Reply summaries are made on this Mac by Apple's on-device model and can be wrong; open a reply to check. Lines addressed to you and what was not verified are quoted exactly."
         }
         return Text(text).font(.system(size: 11)).foregroundStyle(Theme.ink3)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

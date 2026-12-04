@@ -53,10 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ROUNDTABLE_TEST_COPY: four seconds after launch, select all and copy in each selectable
         // text view of the window, print what reached the pasteboard, and put the user's
         // clipboard back (checks what a selection copy of typeset math produces).
-        if ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_COPY"] != nil {
+        if !(ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_COPY"] ?? "").isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { CopyProbe.run() }
         }
-        if ProcessInfo.processInfo.environment["ROUNDTABLE_FLOAT"] != nil {
+        if !(ProcessInfo.processInfo.environment["ROUNDTABLE_FLOAT"] ?? "").isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 for w in NSApp.windows where w.isVisible { w.level = .floating; w.orderFrontRegardless() }
             }

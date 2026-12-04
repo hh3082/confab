@@ -155,6 +155,12 @@ final class Orchestrator: ObservableObject {
         // From now on the project keeps its own copy of the graph, even if it is never edited.
         if !Orchestrator.headless { graph.save(for: url) }
         messages = DiscussionFile(repo: url).load()
+        // ROUNDTABLE_TEST_LIVE: add a reply still being written to the last round (layout checks).
+        if !(ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_LIVE"] ?? "").isEmpty {
+            messages.append(ChatMessage(speaker: .claude, name: "Claude", date: Date(), mode: .discuss,
+                                        text: "I am checking the bound for $M_-$ against equation (4), and", activity: "Reading main.tex",
+                                        isStreaming: true))
+        }
         focus = Prefs.focusFiles(url)
         scanDocuments()
         let top = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd: url)
@@ -817,7 +823,11 @@ final class Orchestrator: ObservableObject {
         live.isError = failed
         if let at { messages[at] = live } else { messages.append(live) }
         // Errors are shown but not written to DISCUSSION.md, so other models do not read them.
-        if !failed { DiscussionFile(repo: repo).append(live) }
+        if !failed {
+            DiscussionFile(repo: repo).append(live)
+            // Summarize this reply now, while the next model takes its turn.
+            summarizer.request([live])
+        }
 
         if isGitRepo && trackGit {
             await afterTurn(agent: agent, mode: mode, before: before, reply: reply)

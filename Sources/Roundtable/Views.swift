@@ -130,18 +130,20 @@ struct TranscriptColumn: View {
                             let handoffs = handoffMemo.handoffs(o.messages, graph: o.graph)
                             if view == "summary" {
                                 let rounds = Round.split(o.messages)
-                                ForEach(Array(rounds.enumerated()), id: \.element.id) { i, r in
+                                ForEach(rounds) { r in
                                     if let h = r.human {
                                         MessageRow(message: h, handoffs: handoffs[h.id] ?? .none).id(h.id)
                                     }
-                                    // The round still running is shown in full, as it streams.
-                                    let live = (o.running && i == rounds.count - 1) || r.replies.contains { $0.isStreaming }
-                                    if live {
-                                        ForEach(r.replies + r.notes) { m in
-                                            MessageRow(message: m, handoffs: handoffs[m.id] ?? .none).id(m.id)
-                                        }
-                                    } else if !r.replies.isEmpty || !r.notes.isEmpty {
-                                        RoundSummaryCard(round: r)
+                                    // Each reply is summarized as soon as it finishes, so a round still
+                                    // running shows its finished replies in the card and the reply
+                                    // being written in full below it.
+                                    let finished = Round(id: r.id, human: r.human,
+                                                         replies: r.replies.filter { !$0.isStreaming }, notes: r.notes)
+                                    if !finished.replies.isEmpty || !finished.notes.isEmpty {
+                                        RoundSummaryCard(round: finished)
+                                    }
+                                    ForEach(r.replies.filter(\.isStreaming)) { m in
+                                        MessageRow(message: m, handoffs: handoffs[m.id] ?? .none).id(m.id)
                                     }
                                 }
                             } else {
