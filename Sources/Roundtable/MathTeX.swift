@@ -526,6 +526,101 @@ private extension ProcessResult {
     var wasCancelledOrSignalled: Bool { status > 128 || status == 15 || status == 2 }
 }
 
+// MARK: - Copying typeset math as LaTeX
+
+/// A typeset formula is an image in the text, so a selection copies only U+FFFC for it. Each
+/// formula is therefore drawn between two invisible tags that carry an id, and after every
+/// Copy the pasteboard text is rewritten with each tagged formula replaced by its LaTeX source.
+/// The tags are variation selectors 17-256 (U+E0100-U+E01EF): SwiftUI draws them with no width
+/// and no ink, and they select variants of CJK ideographs only, so the character before a
+/// formula keeps its shape. (Unicode tag characters were tried first and are drawn as boxes.)
+@MainActor enum MathCopy {
+    private static var ids: [String: Int] = [:]
+    private static var sources: [Int: String] = [:]
+    private static let open: UInt32 = 0xE01EF, close: UInt32 = 0xE01EE, digit0: UInt32 = 0xE0100, base = 200
+
+    /// The invisible tag for a span's source: an opener, the id in base-200 digits, a closer.
+    static func tag(_ src: String) -> String {
+        let id: Int
+        if let known = ids[src] { id = known } else { id = ids.count + 1; ids[src] = id; sources[id] = src }
+        var digits: [UInt32] = []
+        var n = id
+        repeat { digits.append(UInt32(n % base)); n /= base } while n > 0
+        var out = String.UnicodeScalarView()
+        out.append(Unicode.Scalar(open)!)
+        for d in digits.reversed() { out.append(Unicode.Scalar(digit0 + d)!) }
+        out.append(Unicode.Scalar(close)!)
+        return String(out)
+    }
+
+    /// `s` with every tagged formula (tag, U+FFFC, word joiner, tag, in any part) replaced by
+    /// its source, and stray tags and word joiners removed. Nil when `s` holds no tag.
+    static func restore(_ s: String) -> String? {
+        let u = Array(s.unicodeScalars)
+        guard u.contains(where: { $0.value == open }) else { return nil }
+        func tagAt(_ i: Int) -> (id: Int, end: Int)? {
+            guard i < u.count, u[i].value == open else { return nil }
+            var j = i + 1, id = 0, n = 0
+            while j < u.count, u[j].value >= digit0, u[j].value < digit0 + UInt32(base) {
+                id = id * base + Int(u[j].value - digit0)
+                j += 1; n += 1
+            }
+            guard n > 0, j < u.count, u[j].value == close else { return nil }
+            return (id, j + 1)
+        }
+        var out = String.UnicodeScalarView()
+        var i = 0
+        while i < u.count {
+            // A formula: [tag] [U+FFFC] [U+2060] [tag], with at least one tag.
+            var j = i, id: Int? = nil
+            if let t = tagAt(j) { id = t.id; j = t.end }
+            let hasImage = j < u.count && u[j].value == 0xFFFC
+            if hasImage { j += 1 }
+            if j < u.count, u[j].value == 0x2060 { j += 1 }
+            if let t = tagAt(j), id == nil || t.id == id { id = t.id; j = t.end }
+            if let id, let src = sources[id], hasImage || j > i {
+                out.append(contentsOf: src.unicodeScalars)
+                i = j
+                continue
+            }
+            let v = u[i].value
+            if !(0xE0100...0xE01EF).contains(v) && v != 0x2060 { out.append(u[i]) }
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static var lastFixed = -1
+
+    /// Rewrites the general pasteboard's text if it holds tagged formulas (plain text only: the
+    /// rich-text copies carry the formulas as images and the tags as stray characters).
+    static func fixPasteboard() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != lastFixed, let s = pb.string(forType: .string), let fixed = restore(s) else { return }
+        pb.clearContents()
+        pb.setString(fixed, forType: .string)
+        lastFixed = pb.changeCount
+    }
+
+    private static var monitor: Any?
+    private static var observer: NSObjectProtocol?
+
+    /// Watches for Copy (the Edit menu, a context menu, or ⌘C) and fixes the pasteboard after it.
+    static func install() {
+        guard monitor == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: NSMenu.didSendActionNotification, object: nil, queue: .main) { note in
+            guard (note.userInfo?["MenuItem"] as? NSMenuItem)?.action == #selector(NSText.copy(_:)) else { return }
+            DispatchQueue.main.async { MathCopy.fixPasteboard() }
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, e.charactersIgnoringModifiers == "c" {
+                DispatchQueue.main.async { MathCopy.fixPasteboard() }
+            }
+            return e
+        }
+    }
+}
+
 // MARK: - Self-check (--check-tex)
 
 extension MathTeX {
@@ -553,6 +648,18 @@ extension MathTeX {
             print("FAIL key: split not rewritten"); ok = false
         }
         if key(for: "$$\\int_0^1") != nil { print("FAIL key: unclosed display has a key"); ok = false }
+        // Copying: tagged formulas come back as their source, in every partial form a selection
+        // can take; untagged text is left alone.
+        let ta = MathCopy.tag("$\\theta$"), tb = MathCopy.tag("$T=1$")
+        let copies: [(String, String?)] = [
+            ("with \(ta)\u{FFFC}\u{2060}\(ta), \(tb)\u{FFFC}\u{2060}\(tb) and", "with $\\theta$, $T=1$ and"),
+            ("\u{FFFC}\u{2060}\(ta)-algebra", "$\\theta$-algebra"),
+            ("the \(ta)\u{FFFC}", "the $\\theta$"),
+            ("plain text, no math", nil),
+        ]
+        for (pasted, want) in copies where MathCopy.restore(pasted) != want {
+            print("FAIL copy restore: \(pasted.debugDescription) -> \(String(describing: MathCopy.restore(pasted)))"); ok = false
+        }
 
         let texts = DiscussionFile(repo: repo).load().map(\.text)
         var spans: [String] = []

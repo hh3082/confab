@@ -711,13 +711,17 @@ enum RichText {
         for (ref, range) in attr.runs[MathRefAttribute.self] {
             if let ref, let (t, key) = tex.typeset(ref.src), t.size.width * scale <= limit {
                 let img = tex.image(t, key: key, scale: scale)
+                // Invisible tags around the image let a copied selection be turned back into
+                // LaTeX (MathCopy).
+                let tag = MathCopy.tag(ref.src)
+                pieces.append(Text(verbatim: tag))
                 pieces.append(Text(Image(nsImage: img).renderingMode(.template))
                     .baselineOffset(-t.depth * scale)
                     .foregroundStyle(ink)
                     .accessibilityLabel(ref.src))
                 // A word joiner, so a line cannot break between the formula and what follows it
                 // without a space ("$\sigma$-algebra"); a following space still allows a break.
-                pieces.append(Text(verbatim: "\u{2060}"))
+                pieces.append(Text(verbatim: "\u{2060}" + tag))
                 typeset = true
             } else {
                 pieces.append(Text(AttributedString(attr[range])))
