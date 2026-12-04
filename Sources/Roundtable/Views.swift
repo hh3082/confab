@@ -210,6 +210,14 @@ struct TranscriptColumn: View {
                     if atBottom { scrollToBottomNow(proxy) }
                 }
                 .onChange(of: ws.jumpRequest) { _, _ in jumpToLatest(proxy) }
+                .onChange(of: ws.scrollRequest) { _, r in
+                    guard let r else { return }
+                    // After the fold has been laid out, bring the target to the top.
+                    DispatchQueue.main.async {
+                        atBottom = false
+                        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(r.id, anchor: .top) }
+                    }
+                }
                 .onChange(of: o.repo) { _, _ in
                     atBottom = true
                     scrollToBottomNow(proxy)

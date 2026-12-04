@@ -42,6 +42,13 @@ final class AppAppearance: ObservableObject {
     }
 }
 
+/// A request to scroll the transcript to the view with `id`. The nonce makes a repeated
+/// request for the same view a change.
+struct ScrollRequest: Equatable {
+    let id: String
+    let nonce = UUID()
+}
+
 /// State of one window (one project): shared by its columns and, while the window is in front,
 /// by the menu commands.
 final class WindowState: ObservableObject {
@@ -53,6 +60,9 @@ final class WindowState: ObservableObject {
     @Published var focusRequest = 0
     /// Incremented to ask the transcript to scroll to the latest message (⌘↓).
     @Published var jumpRequest = 0
+    /// Asks the transcript to scroll a view (by its id) to the top of the column. Set by a
+    /// summary card when a long reply is folded from its end, so the summary comes back into view.
+    @Published var scrollRequest: ScrollRequest? = nil
     /// Discuss or Edit for this window. Every window starts in Discuss, so Edit (which lets a
     /// model change files) is always a choice made in that window.
     @Published var mode: TurnMode = .discuss

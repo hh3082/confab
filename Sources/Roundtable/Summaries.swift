@@ -375,8 +375,11 @@ enum SummaryError: Error { case unavailable }
 struct RoundSummaryCard: View {
     let round: Round
     @EnvironmentObject var summarizer: Summarizer
+    @EnvironmentObject var ws: WindowState
     @State private var expanded: Set<ChatMessage.ID> = []
     @AppStorage("textSize") private var textSize = 14.0
+    @AppStorage("typesetMath") private var typesetMath = true
+    @ObservedObject private var tex = MathTeX.shared
 
     private var human: String { Prefs.humanName }
 
@@ -420,7 +423,20 @@ struct RoundSummaryCard: View {
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.paperSurface.opacity(0.6)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.hairline, lineWidth: 0.5))
-        .onAppear { summarizer.request(round.replies) }
+        .onAppear {
+            summarizer.request(round.replies)
+            // ROUNDTABLE_TEST_EXPAND: open every reply (layout checks).
+            if ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_EXPAND"] != nil { expanded = Set(round.replies.map(\.id)) }
+            // ROUNDTABLE_TEST_FOLD=<text>: in the round whose message contains <text>, fold the
+            // last reply three seconds later, as its end button would.
+            if let probe = ProcessInfo.processInfo.environment["ROUNDTABLE_TEST_FOLD"], !probe.isEmpty,
+               round.human?.text.contains(probe) == true, let last = round.replies.last {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    expanded.remove(last.id)
+                    ws.scrollRequest = ScrollRequest(id: Self.rowID(last))
+                }
+            }
+        }
     }
 
     private func label(_ s: String) -> some View {
@@ -445,10 +461,13 @@ struct RoundSummaryCard: View {
                         if m.isError {
                             Text(m.text).font(.system(size: 12.5)).foregroundStyle(Theme.danger).lineLimit(3)
                         } else {
-                            // Same math-safe rendering as the discussion: LaTeX stays verbatim, set apart.
-                            Text(RichText.render(summarizer.summary(for: m).text,
-                                                 math: .init(font: .system(size: 12, design: .monospaced),
-                                                             color: Theme.mathInk, background: Theme.mathBG)))
+                            // Same math-safe rendering as the discussion: typeset by TeX, or
+                            // verbatim and set apart when TeX cannot or Typeset Math is off.
+                            MathText(attr: RichText.render(summarizer.summary(for: m).text,
+                                                           math: .init(font: .system(size: 12, design: .monospaced),
+                                                                       color: Theme.mathInk, background: Theme.mathBG)),
+                                     tex: typesetMath && tex.available ? tex : nil, texGeneration: tex.generation,
+                                     scale: RichText.mathScale(size: 13, sans: true), ink: Theme.ink1)
                                 .font(.system(size: 13))
                                 .foregroundStyle(Theme.ink1)
                                 .multilineTextAlignment(.leading)
@@ -482,9 +501,29 @@ struct RoundSummaryCard: View {
             if open {
                 MessageRow(message: m)
                     .padding(.leading, 15)
+                // The header's "Hide reply" is out of view at the end of a long reply, so the
+                // reply can also be folded from here; the transcript then scrolls back to the summary.
+                Button {
+                    expanded.remove(m.id)
+                    ws.scrollRequest = ScrollRequest(id: Self.rowID(m))
+                } label: {
+                    Label("Fold back to summary", systemImage: "chevron.up")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 15)
+                .help("Hide the full reply and return to its summary")
             }
         }
+        .id(Self.rowID(m))
     }
+
+    /// The scroll id of a reply's row in a summary card.
+    static func rowID(_ m: ChatMessage) -> String { "summary-reply-\(m.id)" }
 
     private var footer: some View {
         let methods = Set(round.replies.filter { !$0.isError }.map { summarizer.summary(for: $0).method })

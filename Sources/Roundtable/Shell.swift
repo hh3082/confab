@@ -73,6 +73,12 @@ final class StreamingProcess {
         }
     }
 
+    /// SIGTERM now (when the app quits, a delayed terminate would never run).
+    func terminateNow() {
+        wasCancelled = true
+        if process.isRunning { process.terminate() }
+    }
+
     /// Runs the process. `onLine` is called on the main queue for each stdout line.
     func run(executable: URL, arguments: [String], cwd: URL, env: [String: String],
              timeout: TimeInterval? = nil, stdin: Data? = nil,

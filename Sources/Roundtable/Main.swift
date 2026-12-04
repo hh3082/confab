@@ -12,6 +12,11 @@ enum Main {
             Task { print(await LocalAgent.probe()); exit(0) }
             RunLoop.main.run()
         }
+        if let i = args.firstIndex(of: "--check-tex"), i + 1 < args.count {
+            // Typeset every math span in a project's DISCUSSION.md with TeX; report what fell back.
+            Task { @MainActor in exit(await MathTeX.selfCheck(repo: URL(fileURLWithPath: args[i + 1])) ? 0 : 1) }
+            RunLoop.main.run()
+        }
         if let i = args.firstIndex(of: "--summary-ab"), i + 1 < args.count {
             Task { await SummaryAB.run(dir: args[i + 1]); exit(0) }
             RunLoop.main.run()

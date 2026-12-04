@@ -188,7 +188,7 @@ enum RichText {
                 if let i = placeholderIndex(u, count: toks.count) {
                     if !buf.isEmpty { out.append(AttributedString(String(buf), attributes: attrs)); buf = .init() }
                     toks[i].strong = strong
-                    out.append(styled(toks[i], strong: strong, base: attrs, st))
+                    out.append(styled(toks[i], id: i, strong: strong, base: attrs, st))
                     seen.insert(i)
                 } else {
                     buf.append(u)
@@ -242,7 +242,7 @@ enum RichText {
         return src.addingPercentEncoding(withAllowedCharacters: urlAllowed) ?? src
     }
 
-    private static func styled(_ t: Token, strong: Bool, base: AttributeContainer, _ st: MathStyle) -> AttributedString {
+    private static func styled(_ t: Token, id: Int, strong: Bool, base: AttributeContainer, _ st: MathStyle) -> AttributedString {
         switch t.kind {
         case .command, .tilde:
             // Verbatim, in the body font (keeps any surrounding emphasis).
@@ -258,6 +258,8 @@ enum RichText {
             c.inlinePresentationIntent = nil
             c.font = strong ? (st.strongFont ?? st.font) : st.font
             c.backgroundColor = st.background
+            // Marks the whole span (delimiters too), so a view can draw it typeset instead.
+            c[MathRefAttribute.self] = MathRef(id: id, src: t.src)
             let (open, body, close) = delimiters(t.src)
             var d = c
             d.foregroundColor = st.delimiter ?? st.color
@@ -689,6 +691,40 @@ enum RichText {
         func font(_ weight: Font.Weight = .regular, plus: Double = 0) -> Font {
             .system(size: size + plus, weight: weight, design: sans ? .default : .serif)
         }
+
+        /// Scale from 10 pt TeX output to this prose, matching x-heights (Computer Modern's is
+        /// smaller than New York's and SF Pro's).
+        var mathScale: CGFloat { RichText.mathScale(size: size, sans: sans) }
+    }
+
+    static func mathScale(size: Double, sans: Bool) -> CGFloat { CGFloat(size / 10) * (sans ? 1.18 : 1.09) }
+
+    /// `attr` as Text, each math span drawn from its typeset image when `tex` has one (and it
+    /// is not too wide to sit in a line), otherwise as its styled source. With `tex` nil this
+    /// is `Text(attr)`.
+    @MainActor static func text(_ attr: AttributedString, tex: MathTeX?, scale: CGFloat, ink: Color,
+                                maxWidth: CGFloat = MathTeX.maxInlineWidth) -> Text {
+        guard let tex else { return Text(attr) }
+        var pieces: [Text] = []
+        var typeset = false
+        let limit = min(maxWidth, MathTeX.maxInlineWidth)
+        for (ref, range) in attr.runs[MathRefAttribute.self] {
+            if let ref, let (t, key) = tex.typeset(ref.src), t.size.width * scale <= limit {
+                let img = tex.image(t, key: key, scale: scale)
+                pieces.append(Text(Image(nsImage: img).renderingMode(.template))
+                    .baselineOffset(-t.depth * scale)
+                    .foregroundStyle(ink)
+                    .accessibilityLabel(ref.src))
+                // A word joiner, so a line cannot break between the formula and what follows it
+                // without a space ("$\sigma$-algebra"); a following space still allows a break.
+                pieces.append(Text(verbatim: "\u{2060}"))
+                typeset = true
+            } else {
+                pieces.append(Text(AttributedString(attr[range])))
+            }
+        }
+        guard typeset, let first = pieces.first else { return Text(attr) }
+        return pieces.dropFirst().reduce(first) { Text("\($0)\($1)") }
     }
 
     /// Bottom padding of a display-math or code box: 8 pt, plus the height of a horizontal
@@ -810,6 +846,9 @@ struct MessageBody: View {
     @State private var refresh = 0
     /// Scroll bars take space (legacy style), so display boxes leave room for their scroller.
     @State private var legacyScrollers = NSScroller.preferredScrollerStyle == .legacy
+    /// View > Typeset Math: draw math with TeX instead of as source.
+    @AppStorage("typesetMath") private var typesetMath = true
+    @ObservedObject private var tex = MathTeX.shared
 
     var body: some View {
         let size = RichText.clampedSize(textSize)
@@ -817,9 +856,13 @@ struct MessageBody: View {
         let blocks = RenderCache.shared.blocks(text, size: size, streaming: isStreaming, owner: owner)
         let prose = RichText.ProseStyle(size: size, messageFont: messageFont)
         let boxBottom = RichText.boxBottomInset(legacyScrollers: legacyScrollers)
+        // A streaming message keeps its source until it is complete (partial spans would each
+        // be sent to TeX), and so does an error.
+        let typesetter = typesetMath && !isStreaming && !isError && tex.available ? tex : nil
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { b in
-                RichBlockView(block: b, size: size, prose: prose, boxBottom: boxBottom, isError: isError)
+                RichBlockView(block: b, size: size, prose: prose, boxBottom: boxBottom, isError: isError,
+                              tex: typesetter, messageText: text, texGeneration: tex.generation)
                     .padding(.top, b.top)
             }
         }
@@ -841,6 +884,13 @@ private struct RichBlockView: View {
     let prose: RichText.ProseStyle
     let boxBottom: CGFloat
     let isError: Bool
+    /// Typesets math when set; nil draws math as source.
+    let tex: MathTeX?
+    /// The whole message, for Copy Message Source in a display equation's menu.
+    let messageText: String
+    /// MathTeX's batch count. SwiftUI redraws a block only when an input changes, and `tex` is
+    /// the same object before and after a batch, so this input carries the change.
+    let texGeneration: Int
 
     private var mono: Font { .system(size: size * 12.5 / 14, design: .monospaced) }
     private var color: Color { isError ? Theme.danger : Theme.ink1 }
@@ -877,9 +927,15 @@ private struct RichBlockView: View {
                 .padding(.vertical, 4)
                 .accessibilityHidden(true)
         case .math(let raw, let lead):
-            verbatimBox(raw, ink: Theme.mathInk)
-                .background(Theme.mathBG, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.leading, lead)
+            Group {
+                if let tex, let (t, key) = tex.typeset(raw) {
+                    typesetBox(tex.image(t, key: key, scale: prose.mathScale), source: raw)
+                } else {
+                    verbatimBox(raw, ink: Theme.mathInk)
+                }
+            }
+            .background(Theme.mathBG, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.leading, lead)
         case .code(let raw, let lead):
             verbatimBox(raw, ink: Theme.ink1)
                 .background(Theme.paperSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -889,7 +945,7 @@ private struct RichBlockView: View {
     }
 
     private func text(_ a: AttributedString, font: Font, color: Color) -> some View {
-        Text(a)
+        MathText(attr: a, tex: tex, texGeneration: texGeneration, scale: prose.mathScale, ink: color)
             .font(font)
             .lineSpacing(prose.lineSpacing)
             .foregroundStyle(color)
@@ -915,6 +971,44 @@ private struct RichBlockView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Typeset display math, centered in its box; it scrolls sideways when wider than the
+    /// column, like the source box. The context menu copies the LaTeX source.
+    private func typesetBox(_ img: NSImage, source: String) -> some View {
+        func content(bottom: CGFloat) -> some View {
+            Image(nsImage: img)
+                .renderingMode(.template)
+                .foregroundStyle(Theme.ink1)
+                .fixedSize()
+                .padding(.top, 10)
+                .padding(.bottom, bottom + 2)
+                .padding(.horizontal, 12)
+        }
+        return ViewThatFits(in: .horizontal) {
+            content(bottom: 8)
+                .frame(maxWidth: .infinity)
+            ScrollView(.horizontal) {
+                content(bottom: boxBottom)
+            }
+            .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(source)
+        .contextMenu {
+            // This menu replaces the row's, so it repeats the row's item.
+            Button("Copy LaTeX") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(source, forType: .string)
+            }
+            Button("Copy Message Source") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(messageText, forType: .string)
+            }
+        }
+        .accessibilityLabel(source)
+    }
+
     private func boxText(_ raw: String, ink: Color, bottom: CGFloat) -> some View {
         Text(verbatim: raw)
             .font(mono)
@@ -925,6 +1019,24 @@ private struct RichBlockView: View {
             .padding(.top, 8)
             .padding(.bottom, bottom)
             .padding(.horizontal, 10)
+    }
+}
+
+/// A paragraph with typeset math that knows its width: an inline formula wider than the
+/// line it would sit in keeps its source, which wraps, so nothing is cut off at the edge.
+struct MathText: View {
+    let attr: AttributedString
+    let tex: MathTeX?
+    /// MathTeX's batch count, so this view redraws after a batch (see RichBlockView).
+    let texGeneration: Int
+    let scale: CGFloat
+    let ink: Color
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        RichText.text(attr, tex: tex, scale: scale, ink: ink, maxWidth: width > 0 ? width - 2 : MathTeX.maxInlineWidth)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 

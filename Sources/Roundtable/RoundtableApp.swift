@@ -46,6 +46,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["ROUNDTABLE_NO_ACTIVATE"] == nil {
             NSApp.activate(ignoringOtherApps: true)
         }
+        // ROUNDTABLE_FLOAT: keep the window on screen above others without taking focus, so an
+        // occluded window does not defer SwiftUI updates during a layout check.
+        if ProcessInfo.processInfo.environment["ROUNDTABLE_FLOAT"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                for w in NSApp.windows where w.isVisible { w.level = .floating; w.orderFrontRegardless() }
+            }
+        }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

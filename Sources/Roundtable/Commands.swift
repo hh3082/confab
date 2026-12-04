@@ -33,6 +33,8 @@ struct AppCommands: Commands {
     @AppStorage("roundLimit") private var roundLimit = Prefs.roundLimitDefault
     @AppStorage("showGraph") private var showGraph = true
     @AppStorage("dimEarlier") private var dimEarlier = true
+    /// Draw math with TeX (when installed) instead of as LaTeX source.
+    @AppStorage("typesetMath") private var typesetMath = true
     /// Message text size in points, 12-18. Kept integral so it reads the same as an Int.
     @AppStorage("textSize") private var textSize = AppCommands.defaultTextSize
 
@@ -105,6 +107,11 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
             Toggle("Dim Earlier Messages", isOn: $dimEarlier)
+            Toggle("Typeset Math", isOn: Binding(get: { typesetMath }, set: { on in
+                typesetMath = on
+                // Turning it back on retries formulas that failed (perhaps TeX was fixed).
+                if on { MathTeX.shared.reset() }
+            }))
             Picker("Appearance", selection: $appearance.choice) {
                 ForEach(AppearanceChoice.allCases) { a in Text(a.label).tag(a) }
             }
