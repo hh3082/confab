@@ -1,7 +1,13 @@
 #!/bin/zsh
 # Build Roundtable.app and install it to ~/Applications.
+# ./build.sh --no-install builds and signs build/Roundtable.app only (release.sh uses this).
 set -euo pipefail
 cd "$(dirname "$0")"
+NO_INSTALL=0
+[ "${1:-}" = "--no-install" ] && NO_INSTALL=1
+# Version from the VERSION file; build number from the commit count.
+VERSION="$(cat VERSION 2>/dev/null || echo 0.1.0)"
+BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 # Xcode's SDK has Apple's on-device model (round summaries). Use it when Xcode is installed and
 # its license has been accepted; otherwise build with the Command Line Tools (summaries then
 # fall back to each reply's first sentences).
@@ -28,8 +34,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Roundtable</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
@@ -45,6 +51,7 @@ else
   codesign --force --deep --sign - "$APP"
   echo "Signed ad hoc (no Developer ID found)"
 fi
+if [ "$NO_INSTALL" = 1 ]; then echo "Built $APP $VERSION ($BUILD), not installed"; exit 0; fi
 mkdir -p ~/Applications
 # A running copy keeps the old code; quit it and reopen after installing.
 WAS_RUNNING=0
