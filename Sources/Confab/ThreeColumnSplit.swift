@@ -12,7 +12,8 @@ final class ResettingSplitView: NSSplitView {
 }
 
 /// Sets first-launch divider positions once the split view has its real width.
-final class RoundtableSplitController: NSSplitViewController {
+final class ConfabSplitController: NSSplitViewController {
+    /// Kept from before the app was renamed, so saved column widths carry over.
     static let autosave = "RoundtableColumns"
     static let graphWidth: CGFloat = 440
     static let composerWidth: CGFloat = 300
@@ -94,8 +95,8 @@ struct ThreeColumnSplit<L: View, C: View, R: View>: NSViewControllerRepresentabl
     final class Coordinator { var graphItem: NSSplitViewItem? }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSViewController(context: Context) -> RoundtableSplitController {
-        let vc = RoundtableSplitController()
+    func makeNSViewController(context: Context) -> ConfabSplitController {
+        let vc = ConfabSplitController()
         let sv = ResettingSplitView()
         sv.isVertical = true
         sv.dividerStyle = .thin
@@ -115,15 +116,15 @@ struct ThreeColumnSplit<L: View, C: View, R: View>: NSViewControllerRepresentabl
         ri.minimumThickness = 260; ri.maximumThickness = 640; ri.holdingPriority = .init(270)
         [li, ci, ri].forEach(vc.addSplitViewItem)
         vc.needsInitialPlacement =
-            UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(RoundtableSplitController.autosave)") == nil
-        sv.autosaveName = RoundtableSplitController.autosave
+            UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(ConfabSplitController.autosave)") == nil
+        sv.autosaveName = ConfabSplitController.autosave
         sv.onDoubleClickDivider = { [weak vc] in vc?.reset() }
         li.isCollapsed = !showLeft
         context.coordinator.graphItem = li
         return vc
     }
 
-    func updateNSViewController(_ vc: RoundtableSplitController, context: Context) {
+    func updateNSViewController(_ vc: ConfabSplitController, context: Context) {
         guard let li = context.coordinator.graphItem, li.isCollapsed == showLeft else { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.2

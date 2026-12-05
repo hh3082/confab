@@ -63,7 +63,7 @@ struct SettingsView: View {
                     Text("A name cannot contain · or a line break; DISCUSSION.md uses · to separate the name from the date. Until it is changed, your messages appear under \(Prefs.humanName).")
                         .font(.caption).foregroundStyle(Theme.danger)
                 } else if !humanName.trimmingCharacters(in: .whitespaces).isEmpty && Prefs.isReservedName(humanName, forLocal: false) {
-                    Text("\(humanName.trimmingCharacters(in: .whitespaces)) is a model's name in Roundtable, so it is not used; your messages appear under \(Prefs.humanName) until you choose another name.")
+                    Text("\(humanName.trimmingCharacters(in: .whitespaces)) is a model's name in Confab, so it is not used; your messages appear under \(Prefs.humanName) until you choose another name.")
                         .font(.caption).foregroundStyle(Theme.danger)
                 }
                 Section("Claude (Claude Code CLI, your Anthropic subscription)") {
@@ -91,7 +91,7 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if geminiBackend != "cli" {
-                        Text("Experimental: this uses Antigravity's undocumented local interface, which an Antigravity update can break. Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Roundtable · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Roundtable applies.")
+                        Text("Experimental: this uses Antigravity's undocumented local interface, which an Antigravity update can break. Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Confab · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Confab applies.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     TextField("Extra arguments", text: $geminiArgs)
@@ -110,7 +110,7 @@ struct SettingsView: View {
                 Section("GPT (Codex CLI, your ChatGPT account or OpenAI API key)") {
                     TextField("Model", text: $gptModel, prompt: Text("Codex default"))
                     TextField("Extra arguments", text: $gptArgs)
-                    Text("Codex uses the sign-in from `codex login`. Roundtable runs it read-only with your config.toml ignored and the provider set to OpenAI, so GPT discusses but never edits files. Of the extra arguments, only --model, --search and -c settings for reasoning are passed on.")
+                    Text("Codex uses the sign-in from `codex login`. Confab runs it read-only with your config.toml ignored and the provider set to OpenAI, so GPT discusses but never edits files. Of the extra arguments, only --model, --search and -c settings for reasoning are passed on.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Local model (OpenAI-compatible server)") {

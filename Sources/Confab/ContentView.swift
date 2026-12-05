@@ -23,14 +23,12 @@ struct ProjectWindow: View {
     }
 
     var body: some View {
-        Group {
-            if let setup {
-                SetupView(m: setup, onDone: { finishSetup($0) },
-                          onCancel: setup.currentProject != nil || !Prefs.setupNeeded ? { self.setup = nil } : nil)
-            } else {
-                ContentView()
+        ContentView()
+            // Setup is a sheet over the window, not the whole window.
+            .sheet(item: $setup) { m in
+                SetupView(m: m, onDone: { finishSetup($0) },
+                          onCancel: m.rerun ? { self.setup = nil } : nil)
             }
-        }
             .environmentObject(o)
             .environmentObject(ws)
             .environmentObject(o.summarizer)
@@ -59,10 +57,13 @@ struct ProjectWindow: View {
                         path = last
                     }
                 }
-                // First launch on this Mac: setup takes the first empty window.
-                // ROUNDTABLE_SETUP=seats|paper|table shows it regardless (layout checks).
-                let forced = ProcessInfo.processInfo.environment["ROUNDTABLE_SETUP"] ?? ""
-                if !ProjectWindow.setupOffered && path == nil && (Prefs.setupNeeded || !forced.isEmpty) {
+                // First launch on this Mac: the splash, then setup as a sheet on the first empty
+                // window. ROUNDTABLE_SETUP=seats|paper|table shows setup at once, and
+                // ROUNDTABLE_SPLASH=1 the splash, regardless (layout checks).
+                let env = ProcessInfo.processInfo.environment
+                let forced = env["ROUNDTABLE_SETUP"] ?? ""
+                let splash = (Prefs.setupNeeded && forced.isEmpty) || !(env["ROUNDTABLE_SPLASH"] ?? "").isEmpty
+                if !ProjectWindow.setupOffered && path == nil && (Prefs.setupNeeded || !forced.isEmpty || splash) {
                     ProjectWindow.setupOffered = true
                     let m = SetupModel(project: nil, graph: nil)
                     if let f = ProcessInfo.processInfo.environment["ROUNDTABLE_SETUP_FOLDER"] {
@@ -73,7 +74,15 @@ struct ProjectWindow: View {
                     case "table": m.step = .table
                     default: break
                     }
-                    setup = m
+                    if splash {
+                        // After the window is on screen, so the splash can center over it.
+                        DispatchQueue.main.async {
+                            let parent = NSApp.windows.first { $0.isVisible && $0.tabbingIdentifier == WindowConfigurator.tabGroup }
+                            Splash.show(over: parent) { setup = m }
+                        }
+                    } else {
+                        setup = m
+                    }
                 }
             }
             .onChange(of: setup == nil) { _, closed in ws.setupShown = !closed }
@@ -148,6 +157,7 @@ struct WindowConfigurator: NSViewRepresentable {
     var running: Bool
     /// Called with the window once it exists (to register it as a menu-command target).
     var onWindow: (NSWindow) -> Void = { _ in }
+    /// Kept from before the app was renamed, so the tab group stays the same.
     static let tabGroup = "RoundtableProjects"
     /// Set just before the app opens a project window; the next new window joins a tab group.
     static var joinNextAsTab = false
@@ -246,7 +256,7 @@ struct ContentView: View {
                     .disabled(!o.isGitRepo || o.running)
             }
         }
-        .navigationTitle(o.repo?.lastPathComponent ?? "Roundtable")
+        .navigationTitle(o.repo?.lastPathComponent ?? "Confab")
         .navigationSubtitle(o.branch.isEmpty ? "" : "on \(o.branch)")
     }
 }

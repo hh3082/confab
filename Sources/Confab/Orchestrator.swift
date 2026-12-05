@@ -61,9 +61,9 @@ final class Orchestrator: ObservableObject {
         Orchestrator.busyTrees[workTree, default: 1] -= 1
         if Orchestrator.busyTrees[workTree] == 0 { Orchestrator.busyTrees[workTree] = nil }
     }
-    /// build.sh checks this file so it never restarts Roundtable in the middle of a turn.
+    /// build.sh checks this file so it never restarts Confab in the middle of a turn.
     static let busyMarker = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Roundtable/busy")
+        .appendingPathComponent("Roundtable/busy")   // cache folder keeps the old name (build.sh reads it)
     static func writeBusyMarker(_ busy: Bool) {
         guard !Orchestrator.headless else { return }
         if busy {
@@ -971,8 +971,8 @@ final class Orchestrator: ObservableObject {
         _ = await runCommand("git", ["add", "-A", "--"] + all, cwd: repo)
         let firstLine = reply.split(separator: "\n").first.map(String.init) ?? "edits"
         let subject = "\(agent.agentName): \(firstLine.prefix(60))" + (compileFailed ? " [compile failed]" : "")
-        let email = "\(agent.rawValue)@roundtable.local"
-        let commit = await runCommand("git", ["commit", "-m", subject, "--author", "\(agent.agentName) (Roundtable) <\(email)>", "--"] + all, cwd: repo)
+        let email = "\(agent.rawValue)@confab.local"
+        let commit = await runCommand("git", ["commit", "-m", subject, "--author", "\(agent.agentName) (Confab) <\(email)>", "--"] + all, cwd: repo)
         if commit.ok {
             let sha = await runCommand("git", ["rev-parse", "--short", "HEAD"], cwd: repo)
                 .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1087,7 +1087,7 @@ final class Orchestrator: ObservableObject {
             let dirty = await runCommand("git", ["status", "--porcelain", "--", DiscussionFile.fileName], cwd: repo)
             if !dirty.stdout.isEmpty {
                 _ = await runCommand("git", ["add", "--", DiscussionFile.fileName], cwd: repo)
-                _ = await runCommand("git", ["commit", "-m", "Roundtable: discussion", "--", DiscussionFile.fileName], cwd: repo)
+                _ = await runCommand("git", ["commit", "-m", "Confab: discussion", "--", DiscussionFile.fileName], cwd: repo)
             }
             // 2. Pull --rebase (Overleaf autosaves create remote commits).
             await pull(quiet: true)

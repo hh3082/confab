@@ -43,7 +43,7 @@ final class AntigravityAgent: InProcessAgent {
         // agentapi honors only these aliases (pro = Gemini 4 Carbon Medium, flash = Hydrogen Medium
         // on Antigravity 2.37.0); anything else silently falls back to Hydrogen.
         let model = AntigravityAgent.aliases.contains(Prefs.model(.gemini)) ? Prefs.model(.gemini) : "pro"
-        let title = "Roundtable · \(repo.lastPathComponent)"
+        let title = "Confab · \(repo.lastPathComponent)"
 
         activity = "starting Antigravity conversation"
         onUpdate()

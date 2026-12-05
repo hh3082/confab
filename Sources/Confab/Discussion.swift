@@ -12,7 +12,7 @@ struct DiscussionFile {
     static let header = """
     # Discussion
 
-    <!-- Written by Roundtable. Each entry starts with a line "### Name · date". The human lead, Claude, Gemini and Mistral take turns; System entries record compiles and commits. -->
+    <!-- Written by Confab. Each entry starts with a line "### Name · date". The human lead and the models take turns; System entries record compiles and commits. -->
 
     """
 

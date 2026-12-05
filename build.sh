@@ -1,6 +1,8 @@
 #!/bin/zsh
-# Build Roundtable.app and install it to ~/Applications.
-# ./build.sh --no-install builds and signs build/Roundtable.app only (release.sh uses this).
+# Build Confab.app and install it to ~/Applications.
+# ./build.sh --no-install builds and signs build/Confab.app only (release.sh uses this).
+# The app was called Roundtable before; its bundle identifier, preferences, caches and
+# Keychain migration keep that name so nothing saved is lost.
 set -euo pipefail
 cd "$(dirname "$0")"
 NO_INSTALL=0
@@ -19,19 +21,22 @@ else
   echo "Building with the Command Line Tools (on-device summaries off; accept the Xcode license to turn them on)"
 fi
 swift build -c release
-APP=build/Roundtable.app
+APP=build/Confab.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Roundtable "$APP/Contents/MacOS/Roundtable"
+cp .build/release/Confab "$APP/Contents/MacOS/Confab"
 cp icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# The license travels with the app (the splash's View License opens it).
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp NOTICE "$APP/Contents/Resources/NOTICE.txt"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>Roundtable</string>
-  <key>CFBundleDisplayName</key><string>Roundtable</string>
+  <key>CFBundleName</key><string>Confab</string>
+  <key>CFBundleDisplayName</key><string>Confab</string>
   <key>CFBundleIdentifier</key><string>local.roundtable.app</string>
-  <key>CFBundleExecutable</key><string>Roundtable</string>
+  <key>CFBundleExecutable</key><string>Confab</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -39,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Harsha Honnappa. Confab is a trademark of Harsha Honnappa. Licensed under the Apache License, Version 2.0.</string>
 </dict></plist>
 PLIST
 # Sign with a Developer ID (hardened runtime, secure timestamp) when one is in the keychain;
@@ -56,16 +62,17 @@ mkdir -p ~/Applications
 # A running copy keeps the old code; quit it and reopen after installing.
 WAS_RUNNING=0
 BUSY="$HOME/Library/Caches/Roundtable/busy"
-if pgrep -f "Roundtable.app/Contents/MacOS/Roundtable" >/dev/null; then
+if pgrep -f "Confab.app/Contents/MacOS/Confab" >/dev/null || pgrep -f "Roundtable.app/Contents/MacOS/Roundtable" >/dev/null; then
   if [ -f "$BUSY" ] && kill -0 "$(cat "$BUSY")" 2>/dev/null; then
-    echo "Roundtable is in the middle of a turn: not installing. Run ./build.sh again when it is idle."
+    echo "Confab is in the middle of a turn: not installing. Run ./build.sh again when it is idle."
     exit 1
   fi
   WAS_RUNNING=1
-  osascript -e 'quit app "Roundtable"' || true
+  osascript -e 'quit app id "local.roundtable.app"' || true
   sleep 2
 fi
-rm -rf ~/Applications/Roundtable.app
+# The copy installed under the old name goes too.
+rm -rf ~/Applications/Confab.app ~/Applications/Roundtable.app
 cp -R "$APP" ~/Applications/
-echo "Installed ~/Applications/Roundtable.app"
-if [ "$WAS_RUNNING" = 1 ]; then open ~/Applications/Roundtable.app; echo "Restarted Roundtable"; fi
+echo "Installed ~/Applications/Confab.app"
+if [ "$WAS_RUNNING" = 1 ]; then open ~/Applications/Confab.app; echo "Restarted Confab"; fi

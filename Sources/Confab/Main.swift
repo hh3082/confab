@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import AppKit
 
-/// Entry point. `Roundtable --headless <repo> <discuss|edit> "<message>"` runs one exchange
+/// Entry point. `Confab --headless <repo> <discuss|edit> "<message>"` runs one exchange
 /// without the window and prints the chat (used for testing).
 @main
 enum Main {
@@ -117,6 +117,27 @@ enum Main {
             }
             RunLoop.main.run()
         }
+        if let i = args.firstIndex(of: "--render-board"), i + 2 < args.count {
+            // Draw setup's board for a step offscreen (layout check): --render-board <step> <out.png> [folder]
+            let step = args[i + 1], out = args[i + 2], folder = i + 3 < args.count ? args[i + 3] : nil
+            Task { @MainActor in
+                let m = SetupModel(project: nil, graph: nil)
+                for s in [Speaker.claude, .gemini, .mistral] { m.info[s] = SeatInfo(state: .ready, version: "1", detail: "") }
+                m.info[.gpt] = SeatInfo(state: .signedOut, version: "1", detail: "")
+                m.seats = [.claude, .gemini, .mistral]
+                m.rebuildGraph()
+                if let folder { m.setFolder(URL(fileURLWithPath: folder)); await m.checkFolder() }
+                m.step = step == "paper" ? .paper : step == "table" ? .table : .seats
+                let r = ImageRenderer(content: SetupBoard(m: m).frame(width: SetupView.boardWidth, height: SetupView.size.height - 52)
+                    .environment(\.colorScheme, .dark))
+                r.scale = 2
+                if let img = r.nsImage, let t = img.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: out)); print("Wrote \(out)")
+                }
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         if args.contains("--check-names") {
             // Seat names, @mentions, the Codex parser and GPT's no-edit rule. Uses this build's own
             // preferences (an unbundled binary has its own domain) and restores the local name.
@@ -206,7 +227,7 @@ enum Main {
             }
             RunLoop.main.run()
         } else {
-            RoundtableApp.main()
+            ConfabApp.main()
         }
     }
 }

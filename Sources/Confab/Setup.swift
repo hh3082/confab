@@ -3,7 +3,7 @@ import AppKit
 import Security
 
 // The setup assistant's state: which models are installed and signed in, the local model's
-// server, the paper folder and what Roundtable will do there, and the starting graph. Nothing
+// server, the paper folder and what Confab will do there, and the starting graph. Nothing
 // here changes the user's CLI settings; sign-ins run in Terminal with the vendor's own command,
 // and setup changes a folder's git state only after the user confirms.
 
@@ -49,7 +49,9 @@ struct PaperFact: Identifiable {
 }
 
 @MainActor
-final class SetupModel: ObservableObject {
+final class SetupModel: ObservableObject, Identifiable {
+    /// For presenting setup as a sheet.
+    let id = UUID()
     enum Step: Int, CaseIterable { case seats, paper, table
         var title: String { ["Seats", "Paper", "Table"][rawValue] }
     }
@@ -165,7 +167,7 @@ final class SetupModel: ObservableObject {
             return "A name cannot contain the character · or a line break, because DISCUSSION.md uses · to separate the name from the date."
         }
         if Prefs.isReservedName(n, forLocal: false) || n.caseInsensitiveCompare(localNameShown) == .orderedSame {
-            return "\(n) is the name of a participant in Roundtable. Choose another name, because DISCUSSION.md would attribute your messages to \(n)."
+            return "\(n) is the name of a participant in Confab. Choose another name, because DISCUSSION.md would attribute your messages to \(n)."
         }
         return nil
     }
@@ -372,7 +374,7 @@ final class SetupModel: ObservableObject {
 
     /// A description of the Gemini CLI's saved sign-in, or nil.
     static func geminiSignIn() -> String? {
-        if let k = Keychain.get(account: "gemini-api-key"), !k.isEmpty { return "A Gemini API key is saved in Roundtable's keychain entry." }
+        if let k = Keychain.get(account: "gemini-api-key"), !k.isEmpty { return "A Gemini API key is saved in Confab's keychain entry." }
         if !(ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? "").isEmpty { return "GEMINI_API_KEY is set." }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
         let settings = (try? Data(contentsOf: dir.appendingPathComponent("settings.json")))
@@ -391,9 +393,10 @@ final class SetupModel: ObservableObject {
 
     /// A description of where Vibe will find a Mistral key, or nil.
     static func mistralKey() -> String? {
-        if let k = Keychain.get(account: "mistral-api-key"), !k.isEmpty { return "A Mistral API key is saved in Roundtable's keychain entry." }
+        if let k = Keychain.get(account: "mistral-api-key"), !k.isEmpty { return "A Mistral API key is saved in Confab's keychain entry." }
         if !(ProcessInfo.processInfo.environment["MISTRAL_API_KEY"] ?? "").isEmpty { return "MISTRAL_API_KEY is set." }
         // Attributes only: this does not read the key, so the keychain does not ask.
+        guard !Keychain.disabled else { return nil }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: "ai.mistral.vibe",
                                 kSecReturnAttributes as String: true,
@@ -428,10 +431,10 @@ final class SetupModel: ObservableObject {
         guard !cmd.isEmpty else { return }
         let note: String
         switch s {
-        case .claude: note = "Roundtable: Claude Code opens your browser to sign in. Return to Roundtable when it reports success."
-        case .gpt: note = "Roundtable: Codex opens your browser to sign in with ChatGPT. Return to Roundtable when the browser reports that you are signed in. If no browser opens, press Ctrl-C and run: codex login --device-auth"
-        case .gemini: note = "Roundtable: choose 1. Sign in with Google and finish in your browser, then type /quit and return to Roundtable."
-        case .mistral: note = "Roundtable: choose Launch browser and sign in to Mistral AI Studio. Return to Roundtable when Vibe reports that setup is complete."
+        case .claude: note = "Confab: Claude Code opens your browser to sign in. Return to Confab when it reports success."
+        case .gpt: note = "Confab: Codex opens your browser to sign in with ChatGPT. Return to Confab when the browser reports that you are signed in. If no browser opens, press Ctrl-C and run: codex login --device-auth"
+        case .gemini: note = "Confab: choose 1. Sign in with Google and finish in your browser, then type /quit and return to Confab."
+        case .mistral: note = "Confab: choose Launch browser and sign in to Mistral AI Studio. Return to Confab when Vibe reports that setup is complete."
         default: note = ""
         }
         guard Self.runInTerminal(cmd, note: note, tag: s.rawValue) else { return }
@@ -473,7 +476,7 @@ final class SetupModel: ObservableObject {
     /// automation permission for that). Returns false if the file could not be opened.
     @discardableResult
     static func runInTerminal(_ command: String, note: String = "", tag: String = "command") -> Bool {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Roundtable", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Confab", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(tag).command")
         var script = "#!/bin/zsh -l\ncd \"$HOME\"\nclear\n"
@@ -493,9 +496,9 @@ final class SetupModel: ObservableObject {
         NSPasteboard.general.setString(s, forType: .string)
     }
 
-    /// Saves a key the user pasted. Gemini and Mistral keys go to Roundtable's keychain entry
+    /// Saves a key the user pasted. Gemini and Mistral keys go to Confab's keychain entry
     /// (passed to the CLI in its environment); an OpenAI key goes to Codex's own sign-in through
-    /// `codex login --with-api-key`, and Roundtable keeps no copy. Returns an error, or nil.
+    /// `codex login --with-api-key`, and Confab keeps no copy. Returns an error, or nil.
     func saveKey(_ key: String, for s: Speaker) async -> String? {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return "Paste a key first." }
@@ -661,7 +664,7 @@ final class SetupModel: ObservableObject {
         defer { checkingFolder = false }
         var out: [PaperFact] = []
         if folderIsHome {
-            facts = [PaperFact(kind: .warn, text: "This is your home folder, or a folder that contains it. Roundtable reads every file in the folder it opens and, in a git repository, commits there, so setup does not open it. Choose the paper’s own folder.")]
+            facts = [PaperFact(kind: .warn, text: "This is your home folder, or a folder that contains it. Confab reads every file in the folder it opens and, in a git repository, commits there, so setup does not open it. Choose the paper’s own folder.")]
             return
         }
         let top = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd: url, timeout: 15)
@@ -678,7 +681,7 @@ final class SetupModel: ObservableObject {
             if let r = remoteURL {
                 let host = r.contains("overleaf.com") ? "Overleaf" : (URL(string: r)?.host ?? r)
                 out.append(PaperFact(kind: .ok, text: "Git repository \(on), with \(host) as its remote."))
-                out.append(PaperFact(kind: .info, text: "Each edit turn is committed under the model’s name. Roundtable pulls from the remote when it opens the paper, and pushes when you press Sync and confirm."))
+                out.append(PaperFact(kind: .info, text: "Each edit turn is committed under the model’s name. Confab pulls from the remote when it opens the paper, and pushes when you press Sync and confirm."))
             } else {
                 out.append(PaperFact(kind: .ok, text: "Git repository \(on), with no remote. Each edit turn is committed under the model’s name; nothing is pushed."))
             }
@@ -691,27 +694,27 @@ final class SetupModel: ObservableObject {
         } else if top.ok {
             let shown = (topPath as NSString).abbreviatingWithTildeInPath
             if topStd == homePath || homePath.hasPrefix(topStd.hasSuffix("/") ? topStd : topStd + "/") {
-                out.append(PaperFact(kind: .warn, text: "This folder is inside the git repository at \(shown), your home folder. Roundtable will not commit or push there, because a commit would include the whole repository, so edits in this folder will not be committed. To have edits committed, keep the paper in a repository of its own."))
+                out.append(PaperFact(kind: .warn, text: "This folder is inside the git repository at \(shown), your home folder. Confab will not commit or push there, because a commit would include the whole repository, so edits in this folder will not be committed. To have edits committed, keep the paper in a repository of its own."))
             } else {
-                out.append(PaperFact(kind: .warn, text: "This folder is inside the git repository at \(shown). Roundtable will not commit or push there, because a commit would include the whole repository, so edits in this folder will not be committed.",
+                out.append(PaperFact(kind: .warn, text: "This folder is inside the git repository at \(shown). Confab will not commit or push there, because a commit would include the whole repository, so edits in this folder will not be committed.",
                                      action: .useRoot(URL(fileURLWithPath: topPath)), actionLabel: "Use \(shown) Instead"))
             }
         } else if !top.stderr.localizedCaseInsensitiveContains("not a git repository") {
             // git failed for another reason (not installed, a safe.directory refusal, ...):
             // do not offer git init, which could run inside an existing repository.
             let why = top.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            out.append(PaperFact(kind: .warn, text: "git could not read this folder, so Roundtable cannot tell whether it is a repository: \(why.isEmpty ? "git exited with status \(top.status)" : String(why.prefix(300)))"))
+            out.append(PaperFact(kind: .warn, text: "git could not read this folder, so Confab cannot tell whether it is a repository: \(why.isEmpty ? "git exited with status \(top.status)" : String(why.prefix(300)))"))
         } else {
-            out.append(PaperFact(kind: .warn, text: "This folder is not a git repository. Roundtable can work in it, but edits will not be committed and cannot be reverted from the app.",
+            out.append(PaperFact(kind: .warn, text: "This folder is not a git repository. Confab can work in it, but edits will not be committed and cannot be reverted from the app.",
                                  action: .makeRepository, actionLabel: "Make This Folder a Repository…"))
-            out.append(PaperFact(kind: .info, text: "Making it a repository runs git init and commits the folder’s current files as Before Roundtable, so that the first edit turn can be reverted. Files listed in .gitignore are left out. The file count and size are shown before you confirm."))
+            out.append(PaperFact(kind: .info, text: "Making it a repository runs git init and commits the folder’s current files as Before Confab, so that the first edit turn can be reverted. Files listed in .gitignore are left out. The file count and size are shown before you confirm."))
         }
         let discussion = DiscussionFile(repo: url)
         if FileManager.default.fileExists(atPath: discussion.url.path) {
             let n = discussion.load().count
-            out.append(PaperFact(kind: .ok, text: n == 1 ? "DISCUSSION.md already holds 1 entry. Roundtable continues it." : "DISCUSSION.md already holds \(n) entries. Roundtable continues it."))
+            out.append(PaperFact(kind: .ok, text: n == 1 ? "DISCUSSION.md already holds 1 entry. Confab continues it." : "DISCUSSION.md already holds \(n) entries. Confab continues it."))
         } else {
-            out.append(PaperFact(kind: .ok, text: "Roundtable creates DISCUSSION.md in this folder with your first message."))
+            out.append(PaperFact(kind: .ok, text: "Confab creates DISCUSSION.md in this folder with your first message."))
         }
         let docs = ProjectScan.documents(in: url).map(\.path)
         let first = Prefs.compiledDocuments(url)?.first ?? docs.first { $0 == "main.tex" } ?? docs.first
@@ -744,7 +747,7 @@ final class SetupModel: ObservableObject {
         return (files.count, bytes)
     }
 
-    /// git init, then commit everything not ignored as "Before Roundtable". Asks first.
+    /// git init, then commit everything not ignored as "Before Confab". Asks first.
     func makeRepository() async {
         guard !gitBusy, let url = folder else { return }
         gitBusy = true
@@ -760,7 +763,7 @@ final class SetupModel: ObservableObject {
         let size = ByteCountFormatter.string(fromByteCount: Int64(p.bytes), countStyle: .file)
         let alert = NSAlert()
         alert.messageText = "Make \(url.lastPathComponent) a git repository?"
-        var text = "Roundtable runs git init in \((url.path as NSString).abbreviatingWithTildeInPath) and commits its \(p.count) files (\(size)) as Before Roundtable. Files listed in .gitignore are left out."
+        var text = "Confab runs git init in \((url.path as NSString).abbreviatingWithTildeInPath) and commits its \(p.count) files (\(size)) as Before Confab. Files listed in .gitignore are left out."
         if p.count > 5000 || p.bytes > 500_000_000 {
             text += " That is a large commit; add a .gitignore for build output and data first if they do not belong in the repository."
         }
@@ -779,11 +782,11 @@ final class SetupModel: ObservableObject {
             await checkFolder()
             return
         }
-        var commit = await runCommand("git", ["commit", "-q", "-m", "Before Roundtable"], cwd: url, timeout: 300)
+        var commit = await runCommand("git", ["commit", "-q", "-m", "Before Confab"], cwd: url, timeout: 300)
         if !commit.ok && (commit.stderr.contains("user.email") || commit.stderr.contains("identity")) {
-            // No git identity on this Mac: commit this one as Roundtable.
-            commit = await runCommand("git", ["-c", "user.name=Roundtable", "-c", "user.email=roundtable@localhost",
-                                              "commit", "-q", "-m", "Before Roundtable"], cwd: url, timeout: 300)
+            // No git identity on this Mac: commit this one as Confab.
+            commit = await runCommand("git", ["-c", "user.name=Confab", "-c", "user.email=confab@localhost",
+                                              "commit", "-q", "-m", "Before Confab"], cwd: url, timeout: 300)
         }
         if !commit.ok { showError("The first commit did not finish.", commit) }
         await checkFolder()

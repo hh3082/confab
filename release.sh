@@ -1,11 +1,12 @@
 #!/bin/zsh
-# Build a notarized, stapled disk image of Roundtable in dist/.
+# Build a notarized, stapled disk image of Confab in dist/.
 #
 #   ./release.sh                  build, notarize the app and the disk image, staple both
 #   ./release.sh --skip-notarize  build and sign only (a check that needs no credentials)
 #
 # Needs a "Developer ID Application" certificate in the login keychain, and notarytool
-# credentials stored once under the profile name in NOTARY_PROFILE (default roundtable-notary):
+# credentials stored once under the profile name in NOTARY_PROFILE (default roundtable-notary, the
+# name stored before the app was renamed):
 #
 #   xcrun notarytool store-credentials roundtable-notary --apple-id <Apple ID> --team-id 3UQUHXU32R
 #
@@ -30,7 +31,7 @@ if [ "$SKIP" = 0 ] && ! xcrun notarytool history --keychain-profile "$PROFILE" >
 fi
 
 SIGN_ID="$SIGN_ID" ./build.sh --no-install
-APP=build/Roundtable.app
+APP=build/Confab.app
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")
 BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist")
 
@@ -59,8 +60,8 @@ notarize() {   # notarize <file> <label>: submit, wait, and stop with Apple's lo
 
 if [ "$SKIP" = 0 ]; then
   # 1. The app itself, so that a copy dragged out of the disk image opens offline too.
-  ditto -c -k --keepParent "$APP" "$WORK/Roundtable.zip"
-  notarize "$WORK/Roundtable.zip" app
+  ditto -c -k --keepParent "$APP" "$WORK/Confab.zip"
+  notarize "$WORK/Confab.zip" app
   xcrun stapler staple "$APP"
 fi
 
@@ -68,9 +69,9 @@ fi
 mkdir -p "$WORK/stage" dist
 cp -R "$APP" "$WORK/stage/"
 ln -s /Applications "$WORK/stage/Applications"
-DMG="dist/Roundtable-$VERSION.dmg"
+DMG="dist/Confab-$VERSION.dmg"
 rm -f "$DMG"
-hdiutil create -volname "Roundtable $VERSION" -srcfolder "$WORK/stage" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
+hdiutil create -volname "Confab $VERSION" -srcfolder "$WORK/stage" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
 codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
 codesign --verify --verbose=2 "$DMG"
 

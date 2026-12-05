@@ -3,53 +3,54 @@ import AppKit
 import UniformTypeIdentifiers
 
 /// The setup assistant: three steps (Seats, Paper, Table) with the board on the left and the
-/// choices on the right. Shown in place of the window's content on first launch, and from
-/// Roundtable > Setup Assistant… later.
+/// choices on the right. A sheet over the window, on first launch and from
+/// Confab > Setup Assistant… later.
 struct SetupView: View {
+    /// The sheet's size: inside the window's smallest size (1064 x 640 with its toolbar).
+    static let size = CGSize(width: 920, height: 580)
     @ObservedObject var m: SetupModel
     /// Called with the folder to open (nil: none) after the choices are saved.
     var onDone: (URL?) -> Void
     /// Called when the user leaves without saving (only offered on a rerun).
     var onCancel: (() -> Void)?
 
+    /// The board's width; its Seats and Paper layouts are drawn for a board this wide and the
+    /// sheet's height less the footer (360 x 528).
+    static let boardWidth: CGFloat = 360
+
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { geo in
-                HStack(spacing: 0) {
-                    SetupBoard(m: m)
-                        .frame(width: min(max(geo.size.width * 0.44, 420), 620))
-                        .environment(\.colorScheme, .dark)
-                    ScrollView {
-                        Group {
-                            switch m.step {
-                            case .seats: SeatsStep(m: m)
-                            case .paper: PaperStep(m: m)
-                            case .table: TableStep(m: m)
-                            }
+            HStack(spacing: 0) {
+                SetupBoard(m: m)
+                    .frame(width: Self.boardWidth)
+                    .environment(\.colorScheme, .dark)
+                ScrollView {
+                    Group {
+                        switch m.step {
+                        case .seats: SeatsStep(m: m)
+                        case .paper: PaperStep(m: m)
+                        case .table: TableStep(m: m)
                         }
-                        .frame(maxWidth: 560, alignment: .leading)
-                        .padding(.leading, 56)
-                        .padding(.trailing, 32)
-                        .padding(.top, 36)
-                        .padding(.bottom, 24)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .background(Theme.paperBG)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 26)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .background(Theme.paperBG)
             }
             footer
         }
-        .frame(minWidth: 1064, minHeight: 640)
+        .frame(width: Self.size.width, height: Self.size.height)
         .tint(Theme.accent)
         .task { await m.detectAll() }
-        .navigationTitle("Roundtable")
-        .navigationSubtitle("Setup")
     }
 
     private var footer: some View {
         HStack(spacing: 10) {
             if let onCancel {
                 Button("Cancel") { onCancel() }
+                    .keyboardShortcut(.cancelAction)
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.ink2)
                     .padding(.horizontal, 4)
@@ -102,10 +103,10 @@ private struct StepTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 24, weight: .semibold, design: .serif))
+                .font(.system(size: 21, weight: .semibold, design: .serif))
                 .foregroundStyle(Theme.ink1)
             Text(lead)
-                .font(.system(size: 14.5, design: .serif))
+                .font(.system(size: 13.5, design: .serif))
                 .lineSpacing(3)
                 .foregroundStyle(Theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -210,7 +211,7 @@ private struct SeatsStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             StepTitle(title: "Who takes part",
-                      lead: "Roundtable reaches each model through the vendor’s own command-line tool, signed in with your own account. A local model is reached through its server instead.")
+                      lead: "Confab reaches each model through the vendor’s own command-line tool, signed in with your own account. A local model is reached through its server instead.")
             Text("Your name")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Theme.ink1)
@@ -338,11 +339,11 @@ private struct SeatRow: View {
             case .claude:
                 Small("Claude Code signs in with your Claude subscription (Pro, Max, Team or Enterprise) or an Anthropic Console account. Sign In with Claude opens Terminal and runs `claude auth login`, which opens your browser. Return to this window when it reports success.", color: Theme.ink1)
                 CommandLine(command: "claude auth login")
-                Small("Roundtable runs Claude Code with Read, Grep, Glob and web tools in Discuss mode, adds Edit and Write in Edit mode, and never allows shell commands.")
+                Small("Confab runs Claude Code with Read, Grep, Glob and web tools in Discuss mode, adds Edit and Write in Edit mode, and never allows shell commands.")
             case .gemini where Prefs.geminiViaAntigravity:
-                Small("Settings choose the Antigravity app for Gemini. Antigravity must be open and signed in; Roundtable reaches it through its local interface. To use the Gemini CLI instead, choose it in Settings.", color: Theme.ink1)
+                Small("Settings choose the Antigravity app for Gemini. Antigravity must be open and signed in; Confab reaches it through its local interface. To use the Gemini CLI instead, choose it in Settings.", color: Theme.ink1)
             case .gemini:
-                Small("The Gemini CLI signs in from its own screen in Terminal. Sign In with Google opens Terminal and starts `gemini`. Choose 1. Sign in with Google and finish in your browser, then type `/quit` and return to this window. Roundtable then finds the saved sign-in.", color: Theme.ink1)
+                Small("The Gemini CLI signs in from its own screen in Terminal. Sign In with Google opens Terminal and starts `gemini`. Choose 1. Sign in with Google and finish in your browser, then type `/quit` and return to this window. Confab then finds the saved sign-in.", color: Theme.ink1)
                 CommandLine(command: "gemini")
                 KeyEntry(m: m, seat: .gemini, label: "a Gemini API Key")
                 Small("A key is stored in the Keychain and passed to the Gemini CLI as `GEMINI_API_KEY`. Google Workspace and Cloud accounts may need Vertex AI instead, the third choice on the same Terminal screen. The Antigravity app can be used instead of the Gemini CLI; choose it in Settings.")
@@ -353,13 +354,13 @@ private struct SeatRow: View {
                 Small("A key you paste here is stored in the Keychain and passed to Vibe as `MISTRAL_API_KEY`, which takes precedence over the key Vibe saved.")
             default:
                 if let c = m.codexElsewhere {
-                    Small("Your Codex settings send requests to the provider `\(c.provider)`" + (c.model.isEmpty ? "" : " (model `\(c.model)`)") + ". Roundtable runs GPT turns without those settings so that they reach OpenAI. Your settings are not changed.", color: Theme.ink1)
+                    Small("Your Codex settings send requests to the provider `\(c.provider)`" + (c.model.isEmpty ? "" : " (model `\(c.model)`)") + ". Confab runs GPT turns without those settings so that they reach OpenAI. Your settings are not changed.", color: Theme.ink1)
                 }
                 Small("Sign In with ChatGPT opens Terminal and runs `codex login`, which opens your browser. Return to this window when the browser reports that you are signed in. If the browser does not open, run `codex login --device-auth` instead.")
                 CommandLine(command: "codex login")
                 KeyEntry(m: m, seat: .gpt, label: "an OpenAI API Key")
-                Small("With a ChatGPT sign-in, GPT turns count against your plan’s Codex limits. With an API key, they are billed to your OpenAI account. Codex stores the key with its own sign-in, and Roundtable keeps no copy.")
-                Small("GPT takes part in discussion only. Roundtable runs each GPT turn read-only, so GPT reads the paper and replies but never edits files:")
+                Small("With a ChatGPT sign-in, GPT turns count against your plan’s Codex limits. With an API key, they are billed to your OpenAI account. Codex stores the key with its own sign-in, and Confab keeps no copy.")
+                Small("GPT takes part in discussion only. Confab runs each GPT turn read-only, so GPT reads the paper and replies but never edits files:")
                 Text("$ codex exec --json --ignore-user-config -c model_provider=\"openai\" -C <paper> -s read-only -")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(Theme.chalk)
@@ -440,7 +441,7 @@ private struct LocalRow: View {
 
     @ViewBuilder private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Small("Any server with an OpenAI-compatible API works, such as Ollama, LM Studio, llama.cpp, mlx_lm or vLLM, on this Mac or another machine. Roundtable gives the model its own tools to read and search the paper and, in Edit mode, to edit it, so the model needs to support tool calls.", color: Theme.ink1)
+            Small("Any server with an OpenAI-compatible API works, such as Ollama, LM Studio, llama.cpp, mlx_lm or vLLM, on this Mac or another machine. Confab gives the model its own tools to read and search the paper and, in Edit mode, to edit it, so the model needs to support tool calls.", color: Theme.ink1)
             label("Server address")
             HStack(spacing: 8) {
                 TextField("http://localhost:11434/v1", text: $m.localURL)
@@ -526,7 +527,7 @@ private struct PaperStep: View {
                 dropZone.padding(.top, 20)
                 DisclosureGroup("The paper is on Overleaf and not yet on this Mac", isExpanded: $overleafOpen) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Small("Paste the project’s git URL from Overleaf (Menu, then Git). Roundtable shows the command that clones it into your Documents folder. Overleaf asks for a git authentication token in Terminal, and Roundtable never sees it.")
+                        Small("Paste the project’s git URL from Overleaf (Menu, then Git). Confab shows the command that clones it into your Documents folder. Overleaf asks for a git authentication token in Terminal, and Confab never sees it.")
                         TextField("https://git.overleaf.com/…", text: $m.overleafURL)
                             .textFieldStyle(.roundedBorder)
                         if let cmd = m.overleafClone {
@@ -632,10 +633,10 @@ private struct TableStep: View {
     private func capability(_ e: Speaker) -> String {
         switch e {
         case .claude: return "Claude may change files but cannot run shell commands."
-        case .gemini where Prefs.geminiViaAntigravity: return "Gemini returns search-and-replace blocks, and Roundtable applies them."
-        case .gemini: return "The Gemini CLI applies its file edits without asking. Roundtable does not approve shell commands."
+        case .gemini where Prefs.geminiViaAntigravity: return "Gemini returns search-and-replace blocks, and Confab applies them."
+        case .gemini: return "The Gemini CLI applies its file edits without asking. Confab does not approve shell commands."
         case .mistral: return "Mistral may read, edit and write files. Its shell tool is not enabled."
-        case .local: return "\(m.label(e)) uses Roundtable’s own read, search and exact-match edit tools."
+        case .local: return "\(m.label(e)) uses Confab’s own read, search and exact-match edit tools."
         default: return ""
         }
     }
@@ -735,7 +736,7 @@ private struct TableStep: View {
 
 // MARK: - The board (left)
 
-private struct SetupBoard: View {
+struct SetupBoard: View {
     @ObservedObject var m: SetupModel
     @State private var selNode: Speaker?
     @State private var selEdge: InteractionGraph.Edge?
@@ -816,28 +817,32 @@ private struct SetupBoard: View {
         return n.isEmpty ? "You" : n
     }
 
+    /// Block centers on a 360 x 528 board: You on the left, the seats in two columns.
+    private static let seatSpots: [(Speaker, CGPoint)] = [
+        (.claude, CGPoint(x: 182, y: 170)), (.gemini, CGPoint(x: 296, y: 170)),
+        (.local, CGPoint(x: 296, y: 270)),
+        (.mistral, CGPoint(x: 182, y: 370)), (.gpt, CGPoint(x: 296, y: 370)),
+    ]
+
     private var seatsBoard: some View {
         GeometryReader { geo in
-            // Design coordinates of block centers; the cluster is centered in the board.
-            let spots: [(Speaker, CGPoint)] = [(.claude, CGPoint(x: 278, y: 216)), (.gemini, CGPoint(x: 448, y: 216)),
-                                               (.local, CGPoint(x: 448, y: 361)),
-                                               (.mistral, CGPoint(x: 278, y: 506)), (.gpt, CGPoint(x: 448, y: 506))]
-            let dx = geo.size.width / 2 - 268, dy = geo.size.height / 2 - 361
+            // Drawn for 360 x 528 and centered if the board is another size.
+            let dx = (geo.size.width - 360) / 2, dy = (geo.size.height - 528) / 2
             let at = { (p: CGPoint) in CGPoint(x: p.x + dx, y: p.y + dy) }
             ZStack(alignment: .topLeading) {
                 Text("A seat. Claude runs through Claude Code on this Mac.")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.chalk.opacity(0.72))
-                    .frame(width: 230, alignment: .leading)
-                    .position(at(CGPoint(x: 303, y: 140)))
-                Rectangle().fill(Theme.chalk.opacity(0.45)).frame(width: 1, height: 30)
-                    .position(at(CGPoint(x: 278, y: 177)))
+                    .font(.system(size: 11)).foregroundStyle(Theme.chalk.opacity(0.72))
+                    .frame(width: 210, alignment: .leading)
+                    .position(at(CGPoint(x: 205, y: 102)))
+                Rectangle().fill(Theme.chalk.opacity(0.45)).frame(width: 1, height: 22)
+                    .position(at(CGPoint(x: 182, y: 136)))
                 block(youName, ink: Speaker.human.chalk, solid: true)
-                    .position(at(CGPoint(x: 88, y: 361)))
+                    .position(at(CGPoint(x: 62, y: 270)))
                 Text("You. Every message starts here.")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.chalk.opacity(0.72))
-                    .frame(width: 160, alignment: .leading)
-                    .position(at(CGPoint(x: 110, y: 420)))
-                ForEach(spots, id: \.0) { s, p in
+                    .font(.system(size: 11)).foregroundStyle(Theme.chalk.opacity(0.72))
+                    .frame(width: 100, alignment: .leading)
+                    .position(at(CGPoint(x: 64, y: 322)))
+                ForEach(Self.seatSpots, id: \.0) { s, p in
                     let ready = m.isReady(s)
                     let on = ready && m.seats.contains(s)
                     let name = s == .local ? (m.localReady ? m.localNameTrimmed : "Local") : s.agentName
@@ -847,7 +852,7 @@ private struct SetupBoard: View {
                         .position(at(p))
                     Text(caption(s, ready: ready, on: on))
                         .font(.system(size: 11)).foregroundStyle(Theme.chalk2)
-                        .position(at(CGPoint(x: p.x, y: p.y + 34)))
+                        .position(at(CGPoint(x: p.x, y: p.y + 32)))
                 }
             }
         }
@@ -865,21 +870,23 @@ private struct SetupBoard: View {
 
     private var paperBoard: some View {
         GeometryReader { geo in
+            // Drawn for 360 x 528 like the Seats board: You, the seated models in two columns,
+            // and the paper below them.
             let ms = m.seated
             let rows = max(1, (ms.count + 1) / 2)
-            let gap: CGFloat = 110
-            let cy = geo.size.height * 0.42
+            let gap: CGFloat = 76
+            let cy: CGFloat = 200 + (geo.size.height - 528) / 2
             let top = cy - gap * CGFloat(rows - 1) / 2
-            let cx = geo.size.width / 2
+            let dx = (geo.size.width - 360) / 2
             ZStack(alignment: .topLeading) {
                 block(youName, ink: Speaker.human.chalk, solid: true)
-                    .position(x: cx - 190, y: cy)
+                    .position(x: 62 + dx, y: cy)
                 ForEach(Array(ms.enumerated()), id: \.element) { i, s in
                     block(s == .local ? m.localNameTrimmed : s.agentName, ink: s.chalk, solid: true)
-                        .position(x: cx + (i % 2 == 0 ? 0 : 200), y: top + gap * CGFloat(i / 2))
+                        .position(x: (i % 2 == 0 ? 182 : 296) + dx, y: top + gap * CGFloat(i / 2))
                 }
                 sheet
-                    .position(x: cx - 20, y: min(geo.size.height - 120, top + gap * CGFloat(rows - 1) + 130))
+                    .position(x: 200 + dx, y: top + gap * CGFloat(rows - 1) + 104)
             }
         }
     }
@@ -892,9 +899,9 @@ private struct SetupBoard: View {
                 .font(.system(size: 11.5)).foregroundStyle(Theme.chalk.opacity(0.7))
                 .lineLimit(2)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
-        .frame(width: 250, height: 104, alignment: .topLeading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(width: 230, height: 88, alignment: .topLeading)
         .overlay(RoundedRectangle(cornerRadius: 4)
             .strokeBorder(m.folder == nil ? Theme.chalk3 : Theme.chalk.opacity(0.85),
                           style: StrokeStyle(lineWidth: m.folder == nil ? 1.5 : 1, dash: m.folder == nil ? [5, 3] : [])))

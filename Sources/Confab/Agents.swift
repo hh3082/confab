@@ -137,7 +137,7 @@ enum AgentFactory {
         case .claude: return "Open Terminal, run `claude`, and type /login."
         case .gemini where Prefs.geminiViaAntigravity: return "Open the Antigravity app and make sure you are signed in."
         case .gemini: return "Open Terminal and run `gemini` once to sign in with your Google account (choose Login with Google; Workspace/Enterprise accounts may also need GOOGLE_CLOUD_PROJECT set)."
-        case .mistral: return "Open Terminal and run `vibe --setup`, or store a Mistral API key in Roundtable Settings."
+        case .mistral: return "Open Terminal and run `vibe --setup`, or store a Mistral API key in Confab Settings."
         case .gpt: return "Open Terminal and run `codex login` (ChatGPT account), or `codex login --with-api-key`."
         default: return ""
         }
@@ -363,28 +363,52 @@ final class CodexParser: StreamParser {
 // MARK: - Keychain
 
 enum Keychain {
-    static let service = "Roundtable"
+    static let service = "Confab"
+    /// The service name before the app was renamed. A key found only there is moved to
+    /// `service` the first time it is read (the same app, so the keychain does not ask).
+    static let legacyService = "Roundtable"
+    /// ROUNDTABLE_NO_KEYCHAIN: layout checks of a rebuilt test binary, which macOS treats as a
+    /// new app and would ask the user about, skip the Keychain.
+    static let disabled = ProcessInfo.processInfo.environment["ROUNDTABLE_NO_KEYCHAIN"] != nil
 
     static func set(_ value: String, account: String) {
+        guard !disabled else { return }
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: service,
                                    kSecAttrAccount as String: account]
         SecItemDelete(base as CFDictionary)
-        guard !value.isEmpty else { return }
+        // The item under the old name goes only once the new one is saved (or when the key is
+        // cleared), so a failed write never loses it.
+        var legacy = base
+        legacy[kSecAttrService as String] = legacyService
+        guard !value.isEmpty else { SecItemDelete(legacy as CFDictionary); return }
         var add = base
         add[kSecValueData as String] = Data(value.utf8)
-        SecItemAdd(add as CFDictionary, nil)
+        if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { SecItemDelete(legacy as CFDictionary) }
     }
 
     static func get(account: String) -> String? {
+        guard !disabled else { return nil }
+        let (v, status) = read(service: service, account: account)
+        if let v { return v }
+        // Fall back only when the key is not there under the new name (a denied prompt is not
+        // a reason to look elsewhere and write).
+        guard status == errSecItemNotFound, let old = read(service: legacyService, account: account).0 else { return nil }
+        // Only the app itself moves the key; an unbundled test build reads it but never takes it
+        // over from the signed app.
+        if Bundle.main.bundleIdentifier != nil { set(old, account: account) }
+        return old
+    }
+
+    private static func read(service: String, account: String) -> (String?, OSStatus) {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
                                 kSecAttrAccount as String: account,
                                 kSecReturnData as String: true,
                                 kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess, let d = out as? Data else { return (nil, status) }
+        return (String(data: d, encoding: .utf8), status)
     }
 }

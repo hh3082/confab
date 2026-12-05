@@ -1,6 +1,6 @@
 import Foundation
 
-/// Test hook: `Roundtable --summary-ab <dir>` summarizes <dir>/claude.txt and <dir>/qwen.txt
+/// Test hook: `Confab --summary-ab <dir>` summarizes <dir>/claude.txt and <dir>/qwen.txt
 /// with the local model (Settings > Local), using the same prompts as the on-device A/B.
 /// The server key is read from the Keychain by the app, as for a Qwen turn.
 enum SummaryAB {

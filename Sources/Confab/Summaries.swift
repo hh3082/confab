@@ -137,7 +137,7 @@ enum OnDeviceModel {
         }
         return "Apple's on-device model needs macOS 26 or later"
         #else
-        return "this copy of Roundtable was built without Apple's model SDK"
+        return "this copy of Confab was built without Apple's model SDK"
         #endif
     }
 
@@ -324,7 +324,7 @@ enum SummaryError: Error { case unavailable }
         unavailable = OnDeviceModel.unavailableReason
         guard let repo else { cacheURL = nil; return }
         let h = SHA256.hash(data: Data(repo.standardizedFileURL.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Roundtable/summaries")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Roundtable/summaries")   // old name: keeps cached summaries
         cacheURL = dir.appendingPathComponent("\(h).json")
         if !Summarizer.noCache, let data = try? Data(contentsOf: cacheURL!),
            let saved = try? JSONDecoder().decode([String: ReplySummary].self, from: data) {

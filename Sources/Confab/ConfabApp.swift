@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-struct RoundtableApp: App {
+struct ConfabApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var appearance = AppAppearance()
 
@@ -9,12 +9,12 @@ struct RoundtableApp: App {
         // One window per project; the value is the project's folder path. macOS restores the
         // windows (and their projects) at launch, and opening a project that is already open
         // brings its window forward.
-        WindowGroup("Roundtable", for: String.self) { $path in
+        WindowGroup("Confab", for: String.self) { $path in
             ProjectWindow(path: $path)
                 .environmentObject(appearance)
         }
         .windowToolbarStyle(.unified(showsTitle: true))
-        .defaultSize(RoundtableApp.testWindowSize ?? CGSize(width: 1440, height: 900))
+        .defaultSize(ConfabApp.testWindowSize ?? CGSize(width: 1440, height: 900))
         .commands { AppCommands(appearance: appearance) }
         Settings {
             SettingsView()
@@ -22,7 +22,7 @@ struct RoundtableApp: App {
     }
 }
 
-extension RoundtableApp {
+extension ConfabApp {
     /// ROUNDTABLE_WINDOW=1200x800 sets the first window's size (layout checks).
     static var testWindowSize: CGSize? {
         guard let v = ProcessInfo.processInfo.environment["ROUNDTABLE_WINDOW"] else { return nil }

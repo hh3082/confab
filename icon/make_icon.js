@@ -1,4 +1,4 @@
-// Roundtable app icon (variant O): four hand-stroked chalk quads on navy, coral lead set out.
+// Confab app icon (variant O): four hand-stroked chalk quads on navy, coral lead set out.
 // Usage: node make_icon.js > AppIcon.svg   (the full drawing reads fine down to 16 px)
 function rng(s){return function(){s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 const R = rng(37), j = s => (R()-.5)*s;

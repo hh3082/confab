@@ -35,12 +35,12 @@ final class LocalAgent: InProcessAgent {
     func run(prompt: String, mode: TurnMode, repo: URL, onUpdate: @escaping () -> Void) async {
         let base = Prefs.localURL
         guard !base.isEmpty, let url = URL(string: base.hasSuffix("/") ? base + "chat/completions" : base + "/chat/completions") else {
-            error = "No endpoint set. Open Roundtable Settings and enter the local model's server URL (for example http://mac-studio.local:11434/v1)."
+            error = "No endpoint set. Open Confab Settings and enter the local model's server URL (for example http://mac-studio.local:11434/v1)."
             return
         }
         let model = Prefs.localModel
         guard !model.isEmpty else {
-            error = "No model set. Open Roundtable Settings, then Fetch models or type the model id your server serves."
+            error = "No model set. Open Confab Settings, then Fetch models or type the model id your server serves."
             return
         }
         var messages: [[String: Any]] = [
