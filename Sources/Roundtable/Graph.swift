@@ -12,6 +12,14 @@ struct InteractionGraph: Codable, Equatable {
     var edges: [Edge]
     /// The one model that may edit files in Edit mode.
     var editor: Speaker?
+    /// A name shown for the local model instead of its saved one (setup shows the name typed
+    /// there before it is saved). Display only: never saved, and ignored when comparing graphs.
+    var localLabel: String? = nil
+
+    private enum CodingKeys: String, CodingKey { case nodes, edges, editor }
+    static func == (a: InteractionGraph, b: InteractionGraph) -> Bool {
+        a.nodes == b.nodes && a.edges == b.edges && a.editor == b.editor
+    }
 
     static let canvas = CGSize(width: 560, height: 380)
     static let box = CGSize(width: 96, height: 40)
@@ -178,7 +186,7 @@ struct InteractionGraph: Codable, Equatable {
             es.append(e)
         }
         g.edges = es
-        if let e = g.editor, !g.contains(e) || !e.isAgent { g.editor = nil }
+        if let e = g.editor, !g.contains(e) || !e.canEdit { g.editor = nil }
         return g
     }
 
@@ -212,20 +220,25 @@ struct InteractionGraph: Codable, Equatable {
                 [CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 280)],
                 [CGPoint(x: 260, y: 80), CGPoint(x: 460, y: 190), CGPoint(x: 260, y: 300)],
                 [CGPoint(x: 260, y: 80), CGPoint(x: 460, y: 80), CGPoint(x: 260, y: 300), CGPoint(x: 460, y: 300)],
+                // Five: two rows of two and one block at the right edge (x 502 is the canvas
+                // limit), with the right column far enough left that the arrows between its
+                // two blocks clear it. Rows read left to right, so the turn order is the seat order.
+                [CGPoint(x: 230, y: 45), CGPoint(x: 430, y: 45), CGPoint(x: 502, y: 190),
+                 CGPoint(x: 230, y: 335), CGPoint(x: 430, y: 335)],
             ]
             for (i, s) in ms.enumerated() { g.add(s, at: spots[max(0, ms.count - 1)][i]) }
             for a in ms {
                 _ = g.connect(.human, a)
                 for b in ms where b != a { _ = g.connect(a, b) }
             }
-            g.editor = ms.first
+            g.editor = ms.first { $0.canEdit }
         case .lead(let lead):
             let workers = ms.filter { $0 != lead }
             g.add(lead, at: CGPoint(x: 230, y: 190))
             column(workers, x: 430, center: 190)
             _ = g.connect(.human, lead)
             for w in workers { _ = g.connect(lead, w) }
-            g.editor = lead
+            g.editor = lead.canEdit ? lead : nil
         case .review:
             guard let lead = ms.first, let reviewer = ms.contains(.mistral) && lead != .mistral ? .mistral : ms.dropFirst().last else { return make(.lead(ms.first ?? .claude), models: ms) }
             let helpers = ms.filter { $0 != lead && $0 != reviewer }
@@ -238,7 +251,7 @@ struct InteractionGraph: Codable, Equatable {
             _ = g.connect(lead, reviewer)
             _ = g.connect(reviewer, lead)
             for h in helpers { _ = g.connect(lead, h) }
-            g.editor = lead
+            g.editor = lead.canEdit ? lead : nil
         }
         return g.centered()
     }
@@ -274,6 +287,11 @@ struct InteractionGraph: Codable, Equatable {
         return make(.round, models: ms)
     }
 
+    /// The project's own saved graph, without falling back to the graph used last.
+    static func saved(for repo: URL) -> InteractionGraph? {
+        decode(UserDefaults.standard.data(forKey: "\(defaultsKey).\(repo.path)"))
+    }
+
     private static func decode(_ data: Data?) -> InteractionGraph? {
         guard let data, let g = try? JSONDecoder().decode(InteractionGraph.self, from: data) else { return nil }
         return g.normalized().centered()
@@ -305,7 +323,9 @@ struct InteractionGraph: Codable, Equatable {
 
     // MARK: Plain-language plan
 
-    func label(_ s: Speaker) -> String { s == .human ? "You" : s.agentName }
+    func label(_ s: Speaker) -> String {
+        s == .human ? "You" : (s == .local ? (localLabel ?? s.agentName) : s.agentName)
+    }
 
     func describe(_ e: Edge) -> String {
         let a = label(e.from), b = label(e.to)

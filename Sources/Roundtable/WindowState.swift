@@ -66,6 +66,10 @@ final class WindowState: ObservableObject {
     /// Discuss or Edit for this window. Every window starts in Discuss, so Edit (which lets a
     /// model change files) is always a choice made in that window.
     @Published var mode: TurnMode = .discuss
+    /// Incremented by Roundtable > Setup Assistant… to show setup in this window.
+    @Published var setupRequest = 0
+    /// Setup is shown in place of this window's content; menu commands leave the hidden project alone.
+    @Published var setupShown = false
 }
 
 extension Notification.Name {

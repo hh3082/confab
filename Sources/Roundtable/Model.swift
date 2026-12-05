@@ -2,22 +2,27 @@ import Foundation
 import SwiftUI
 
 enum Speaker: String, CaseIterable, Codable, Hashable {
-    case human, claude, gemini, mistral, local, system
+    case human, claude, gemini, mistral, gpt, local, system
 
-    static let agents: [Speaker] = [.claude, .gemini, .mistral, .local]
+    /// Seats in turn order. GPT sits after Mistral and before the local model, so presets for
+    /// a table without GPT keep their old order.
+    static let agents: [Speaker] = [.claude, .gemini, .mistral, .gpt, .local]
 
     var agentName: String {
         switch self {
         case .claude: return "Claude"
         case .gemini: return "Gemini"
         case .mistral: return "Mistral"
-        case .local: return "Qwen"
+        case .gpt: return "GPT"
+        case .local: return Prefs.localName
         case .system: return "System"
         case .human: return Prefs.humanName
         }
     }
 
     var isAgent: Bool { Speaker.agents.contains(self) }
+    /// Whether the seat can be the graph's editor. GPT (through Codex) takes part in discussion only.
+    var canEdit: Bool { isAgent && self != .gpt }
 
     /// Map a name written in DISCUSSION.md back to a speaker.
     static func from(name: String) -> Speaker {
@@ -25,9 +30,9 @@ enum Speaker: String, CaseIterable, Codable, Hashable {
         case "claude": return .claude
         case "gemini": return .gemini
         case "mistral": return .mistral
-        case "qwen": return .local
+        case "gpt": return .gpt
         case "system": return .system
-        default: return .human
+        default: return Prefs.isLocalName(name) ? .local : .human
         }
     }
 }
@@ -54,9 +59,12 @@ struct ChatMessage: Identifiable, Equatable {
 enum Prefs {
     static var d: UserDefaults { .standard }
 
+    /// The user's name in DISCUSSION.md. A saved name that would read as a model's (or that
+    /// breaks the entry header) is not used; the account's first name stands in.
     static var humanName: String {
         let n = (d.string(forKey: "humanName") ?? "").trimmingCharacters(in: .whitespaces)
-        return n.isEmpty ? defaultHumanName : n
+        let unusable = n.isEmpty || n.contains("·") || n.contains("\n") || isReservedName(n, forLocal: false)
+        return unusable ? defaultHumanName : n
     }
     /// First name of the macOS account, used until the user sets a name.
     static var defaultHumanName: String {
@@ -64,7 +72,7 @@ enum Prefs {
     }
 
     static func enabled(_ s: Speaker) -> Bool {
-        d.object(forKey: "enabled.\(s.rawValue)") == nil ? (s != .local) : d.bool(forKey: "enabled.\(s.rawValue)")
+        d.object(forKey: "enabled.\(s.rawValue)") == nil ? (s != .local && s != .gpt) : d.bool(forKey: "enabled.\(s.rawValue)")
     }
 
     static func model(_ s: Speaker) -> String {
@@ -112,6 +120,43 @@ enum Prefs {
     static var localModel: String {
         (d.string(forKey: "local.model") ?? "").trimmingCharacters(in: .whitespaces)
     }
+    /// The local model's one-word name in the discussion: its @mention and its DISCUSSION.md
+    /// header. "Qwen" until it is set, so discussions written before it existed keep their names.
+    static var localName: String {
+        let n = (d.string(forKey: "local.name") ?? "").trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? "Qwen" : n
+    }
+    /// Names the local model had before; entries written under them still belong to it.
+    static var localNameHistory: [String] { d.stringArray(forKey: "local.nameHistory") ?? [] }
+    static func setLocalName(_ name: String) {
+        let old = localName
+        let new = name.trimmingCharacters(in: .whitespaces)
+        guard !new.isEmpty, new != old else { return }
+        var h = localNameHistory.filter { $0.caseInsensitiveCompare(new) != .orderedSame }
+        if !h.contains(where: { $0.caseInsensitiveCompare(old) == .orderedSame }) { h.append(old) }
+        d.set(h, forKey: "local.nameHistory")
+        d.set(new, forKey: "local.name")
+    }
+    /// The local model's current name, an earlier one, or "Qwen" (the name before names were set).
+    static func isLocalName(_ s: String) -> Bool {
+        ([localName, "Qwen"] + localNameHistory).contains { $0.caseInsensitiveCompare(s) == .orderedSame }
+    }
+    /// Names a person or the local model may not take: another seat's, System's, or "all". A
+    /// person may not take any name the local model has had either ("Qwen" included), because
+    /// entries under those names belong to the local model.
+    static func isReservedName(_ s: String, forLocal: Bool) -> Bool {
+        let n = s.trimmingCharacters(in: .whitespaces)
+        let taken = ["claude", "gemini", "mistral", "gpt", "system", "all", "everyone", "you"]
+        if taken.contains(n.lowercased()) { return true }
+        if forLocal { return n.caseInsensitiveCompare(humanName) == .orderedSame }
+        return isLocalName(n)
+    }
+    /// A local model's name: one word of letters and digits (no hyphen, so that "@Name" never
+    /// reads as another seat's name followed by a suffix).
+    static func isValidLocalName(_ s: String) -> Bool {
+        let n = s.trimmingCharacters(in: .whitespaces)
+        return !n.isEmpty && n.allSatisfy { $0.isLetter || $0.isNumber }
+    }
     /// Local models often run with a small context window; send them a shorter transcript.
     static var localTranscriptLimit: Int { d.object(forKey: "local.transcriptLimit") as? Int ?? 24_000 }
 
@@ -124,7 +169,7 @@ enum Prefs {
     static func contextTokens(_ s: Speaker) -> Int {
         let v = d.integer(forKey: "context.\(s.rawValue)")
         if v > 0 { return v }
-        return s == .local ? 256_000 : 1_000_000
+        return s == .local || s == .gpt ? 256_000 : 1_000_000
     }
     /// Characters of transcript (plus inlined paper, for Gemini) sent per turn: 60% of the
     /// window at a conservative 3 characters per token, leaving room for files the model
@@ -133,7 +178,8 @@ enum Prefs {
 
     /// Claude Code effort level (low, medium, high, xhigh, max).
     static var claudeEffort: String { d.string(forKey: "effort.claude") ?? "max" }
-    /// Ask the local model for its thinking mode (Qwen3 chat template).
+    /// Ask the local model to think before replying (sent as the chat template's enable_thinking,
+    /// which Qwen3 and some other templates read; other servers ignore it).
     static var localThinking: Bool { d.object(forKey: "local.thinking") == nil ? true : d.bool(forKey: "local.thinking") }
 
     /// "round": everyone talks in turn. "lead": one model briefs the others, who work in parallel.

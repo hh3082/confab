@@ -120,11 +120,8 @@ struct TranscriptColumn: View {
                     VStack(alignment: .leading, spacing: 0) {
                         VStack(alignment: .leading, spacing: 20) {
                             if o.messages.isEmpty {
-                                Text("No discussion yet. Your message goes to the models connected to You in the graph on the left; @Name sends it to one of them.")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.ink2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 30)
+                                // Right after setup, a note on what a message does; otherwise one line.
+                                FirstRunNote()
                             }
                             let current = currentIDs
                             let handoffs = handoffMemo.handoffs(o.messages, graph: o.graph)

@@ -70,6 +70,7 @@ extension Speaker {
         case .claude: return Color(light: 0xA84B28, dark: 0xEE8E6C)
         case .gemini: return Color(light: 0x2860BE, dark: 0x6FA3F7)
         case .mistral: return Color(light: 0x7A5600, dark: 0xEDC765)
+        case .gpt: return Color(light: 0x0E6E73, dark: 0x63CFD3)
         case .local: return Color(light: 0x702A9A, dark: 0xDDB4F7)
         case .human: return Color(light: 0x276F44, dark: 0x7CCB98)
         case .system: return Theme.ink2
@@ -81,6 +82,7 @@ extension Speaker {
         case .claude: return Color(hex: 0xF08E70)
         case .gemini: return Color(hex: 0x7AAEFF)
         case .mistral: return Color(hex: 0xF2D07A)
+        case .gpt: return Color(hex: 0x70D6D9)
         case .local: return Color(hex: 0xE0BBFA)
         case .human: return Color(hex: 0x93D6A9)
         case .system: return Theme.chalk2

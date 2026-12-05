@@ -12,6 +12,10 @@ struct ProjectWindow: View {
     private static var launched = false
     /// This window took the last project at launch (not something the user asked for here).
     @State private var autoOpened = false
+    /// The setup assistant, while it is shown in place of the window's content.
+    @State private var setup: SetupModel?
+    /// Only the first window of a launch shows setup on its own.
+    private static var setupOffered = false
 
     init(path: Binding<String?>) {
         _path = path
@@ -19,7 +23,14 @@ struct ProjectWindow: View {
     }
 
     var body: some View {
-        ContentView()
+        Group {
+            if let setup {
+                SetupView(m: setup, onDone: { finishSetup($0) },
+                          onCancel: setup.currentProject != nil || !Prefs.setupNeeded ? { self.setup = nil } : nil)
+            } else {
+                ContentView()
+            }
+        }
             .environmentObject(o)
             .environmentObject(ws)
             .environmentObject(o.summarizer)
@@ -48,6 +59,27 @@ struct ProjectWindow: View {
                         path = last
                     }
                 }
+                // First launch on this Mac: setup takes the first empty window.
+                // ROUNDTABLE_SETUP=seats|paper|table shows it regardless (layout checks).
+                let forced = ProcessInfo.processInfo.environment["ROUNDTABLE_SETUP"] ?? ""
+                if !ProjectWindow.setupOffered && path == nil && (Prefs.setupNeeded || !forced.isEmpty) {
+                    ProjectWindow.setupOffered = true
+                    let m = SetupModel(project: nil, graph: nil)
+                    if let f = ProcessInfo.processInfo.environment["ROUNDTABLE_SETUP_FOLDER"] {
+                        m.setFolder(URL(fileURLWithPath: f))
+                    }
+                    switch forced {
+                    case "paper": m.step = .paper
+                    case "table": m.step = .table
+                    default: break
+                    }
+                    setup = m
+                }
+            }
+            .onChange(of: setup == nil) { _, closed in ws.setupShown = !closed }
+            .onChange(of: ws.setupRequest) { _, _ in
+                guard setup == nil, !o.running else { NSSound.beep(); return }
+                setup = SetupModel(project: o.repo, graph: o.repo != nil ? o.graph : nil)
             }
             // The window's value changed (opened in place, or restored): show that project.
             .onChange(of: path) { _, new in
@@ -65,6 +97,23 @@ struct ProjectWindow: View {
                 openWindow(value: other)
             }
             .onDisappear { o.shutdown() }
+    }
+
+    /// Setup saved its choices: show the chosen paper with the new graph.
+    private func finishSetup(_ url: URL?) {
+        setup = nil
+        // No folder: show the graph setup saved (or the project's own, which it left alone).
+        guard let url else { o.graph = InteractionGraph.load(for: o.repo); return }
+        if url.standardizedFileURL.path == o.repo?.standardizedFileURL.path {
+            o.graph = InteractionGraph.load(for: url)
+        } else {
+            // Another window already shows the folder: give it the graph setup saved, or its
+            // next edit would save its old graph over that one.
+            if let other = Orchestrator.showing(url.path), other !== o, !other.windowClosed {
+                other.graph = InteractionGraph.load(for: url)
+            }
+            ProjectWindow.route(url, from: o, path: $path, openWindow: openWindow)
+        }
     }
 
     /// Where a project opens. If a window already shows it, that window comes forward (one

@@ -35,7 +35,7 @@ final class LocalAgent: InProcessAgent {
     func run(prompt: String, mode: TurnMode, repo: URL, onUpdate: @escaping () -> Void) async {
         let base = Prefs.localURL
         guard !base.isEmpty, let url = URL(string: base.hasSuffix("/") ? base + "chat/completions" : base + "/chat/completions") else {
-            error = "No endpoint set. Open Roundtable Settings and enter the Qwen server URL (for example http://mac-studio.local:11434/v1)."
+            error = "No endpoint set. Open Roundtable Settings and enter the local model's server URL (for example http://mac-studio.local:11434/v1)."
             return
         }
         let model = Prefs.localModel
@@ -93,7 +93,7 @@ final class LocalAgent: InProcessAgent {
                 messages.append(["role": "tool", "tool_call_id": id, "content": result])
             }
         }
-        error = "Qwen used \(LocalAgent.maxRounds) tool rounds without replying."
+        error = "\(Prefs.localName) used \(LocalAgent.maxRounds) tool rounds without replying."
     }
 
     private func post(_ url: URL, _ body: [String: Any]) async -> [String: Any]? {

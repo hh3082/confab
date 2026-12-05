@@ -18,6 +18,11 @@ struct SettingsView: View {
     @AppStorage("extraArgs.claude") var claudeArgs = ""
     @AppStorage("extraArgs.gemini") var geminiArgs = ""
     @AppStorage("extraArgs.mistral") var mistralArgs = ""
+    @AppStorage("model.gpt") var gptModel = ""
+    @AppStorage("extraArgs.gpt") var gptArgs = ""
+    @AppStorage("context.gpt") var ctxGPT = 256_000
+    @State private var localName = Prefs.localName
+    @State private var localNameError: String?
     @AppStorage("groundRules") var groundRules = ""
     @AppStorage("effort.claude") var claudeEffort = "max"
     @AppStorage("local.thinking") var localThinking = true
@@ -36,10 +41,31 @@ struct SettingsView: View {
     @State private var mistralKey = ""
     @State private var savedKey = false
 
+    /// One word, not another seat's name, not the user's.
+    private func saveLocalName() {
+        let n = localName.trimmingCharacters(in: .whitespaces)
+        if !Prefs.isValidLocalName(n) {
+            localNameError = "Use one word of letters and digits."
+        } else if Prefs.isReservedName(n, forLocal: true) {
+            localNameError = "\(n) is already taken in the discussion."
+        } else {
+            localNameError = nil
+            Prefs.setLocalName(n)
+            localName = Prefs.localName
+        }
+    }
+
     var body: some View {
         TabView {
             Form {
                 TextField("Your name", text: $humanName, prompt: Text(Prefs.defaultHumanName))
+                if humanName.contains("·") || humanName.contains("\n") {
+                    Text("A name cannot contain · or a line break; DISCUSSION.md uses · to separate the name from the date. Until it is changed, your messages appear under \(Prefs.humanName).")
+                        .font(.caption).foregroundStyle(Theme.danger)
+                } else if !humanName.trimmingCharacters(in: .whitespaces).isEmpty && Prefs.isReservedName(humanName, forLocal: false) {
+                    Text("\(humanName.trimmingCharacters(in: .whitespaces)) is a model's name in Roundtable, so it is not used; your messages appear under \(Prefs.humanName) until you choose another name.")
+                        .font(.caption).foregroundStyle(Theme.danger)
+                }
                 Section("Claude (Claude Code CLI, your Anthropic subscription)") {
                     TextField("Model", text: $claudeModel, prompt: Text("default (e.g. opus, sonnet)"))
                     Picker("Effort", selection: $claudeEffort) {
@@ -81,7 +107,20 @@ struct SettingsView: View {
                     }
                     TextField("Extra arguments", text: $mistralArgs)
                 }
-                Section("Qwen (local model, OpenAI-compatible server)") {
+                Section("GPT (Codex CLI, your ChatGPT account or OpenAI API key)") {
+                    TextField("Model", text: $gptModel, prompt: Text("Codex default"))
+                    TextField("Extra arguments", text: $gptArgs)
+                    Text("Codex uses the sign-in from `codex login`. Roundtable runs it read-only with your config.toml ignored and the provider set to OpenAI, so GPT discusses but never edits files. Of the extra arguments, only --model, --search and -c settings for reasoning are passed on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Local model (OpenAI-compatible server)") {
+                    HStack {
+                        TextField("Name in the discussion", text: $localName, prompt: Text("Qwen"))
+                            .onSubmit { saveLocalName() }
+                        Button("Rename") { saveLocalName() }
+                            .disabled(localName.trimmingCharacters(in: .whitespaces) == Prefs.localName)
+                    }
+                    if let localNameError { Text(localNameError).font(.caption).foregroundStyle(Theme.danger) }
                     TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
                     HStack {
                         TextField("Model", text: $localModel, prompt: Text("model id (use Fetch models)"))
@@ -105,14 +144,15 @@ struct SettingsView: View {
                             Keychain.set(localKey, account: "local-api-key"); savedLocalKey = true
                         }
                     }
-                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives Qwen its own read, search and (in Edit mode) exact-match edit tools. Add Qwen to the interaction graph to use it.")
+                    Text("Works with Ollama, LM Studio, llama.cpp server, mlx_lm.server or vLLM. The app gives the local model its own read, search and (in Edit mode) exact-match edit tools. Its name is how the others @mention it; entries under an earlier name still count as its own.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Context windows (tokens)") {
                     ctxRow("Claude", $ctxClaude)
                     ctxRow("Gemini", $ctxGemini)
                     ctxRow("Mistral", $ctxMistral)
-                    ctxRow("Qwen", $ctxLocal)
+                    ctxRow("GPT", $ctxGPT)
+                    ctxRow(Prefs.localName, $ctxLocal)
                     Text("Each turn sends up to 60% of the window (at about 3 characters per token) as conversation history, plus the paper for Gemini; the rest is left for files the model reads, its thinking and its reply.")
                         .font(.caption).foregroundStyle(.secondary)
                 }

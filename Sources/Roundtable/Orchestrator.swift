@@ -98,10 +98,13 @@ final class Orchestrator: ObservableObject {
     /// Arrows along which work is in flight (drawn animated in the graph pane).
     @Published var liveEdges: Set<InteractionGraph.Edge> = []
 
-    /// Presets use the models in the graph, or all four if fewer than two are there.
+    /// Presets use the models in the graph, or the seated models (setup and Settings) if fewer
+    /// than two are there, so a preset never adds a model that was not set up.
     var presetModels: [Speaker] {
         let on = Speaker.agents.filter { graph.contains($0) }
-        return on.count >= 2 ? on : Speaker.agents
+        if on.count >= 2 { return on }
+        let seated = Speaker.agents.filter { Prefs.enabled($0) || graph.contains($0) }
+        return seated.isEmpty ? on : seated
     }
 
     /// Rebuilds the graph from a preset (block positions come from the preset).
@@ -165,7 +168,14 @@ final class Orchestrator: ObservableObject {
         scanDocuments()
         let top = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd: url)
         let topPath = top.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        if top.ok && Orchestrator.key(topPath) != Orchestrator.key(url.path) {
+        let home = Orchestrator.key(FileManager.default.homeDirectoryForCurrentUser.path)
+        let topKey = Orchestrator.key(topPath)
+        if top.ok && Orchestrator.key(url.path) == topKey && (topKey == home || home.hasPrefix(topKey.hasSuffix("/") ? topKey : topKey + "/")) {
+            // The home folder's repository, or one that contains the home folder: never commit or push there.
+            isGitRepo = false
+            workTree = Orchestrator.key(topPath)
+            banner = "This is your home folder, which is a git repository. Edits will not be committed or pushed here; keep the paper in a repository of its own."
+        } else if top.ok && Orchestrator.key(topPath) != Orchestrator.key(url.path) {
             // A folder inside a larger repository (for example the home folder): committing or
             // pushing there would touch the whole repository, so edits are not committed.
             isGitRepo = false
@@ -252,8 +262,30 @@ final class Orchestrator: ObservableObject {
 
     // MARK: Turns
 
-    static let mentionRegex = try! NSRegularExpression(
-        pattern: #"@(claude|gemini|mistral|qwen|all|everyone)\b"#, options: [.caseInsensitive])
+    /// The seats' names for @mentions and briefs: current names, the local model's earlier
+    /// names and "Qwen" (its name before names were set), longest first so that a longer name
+    /// wins over a shorter one it starts with.
+    @MainActor static func nameAlternation() -> String {
+        var seen = Set<String>()
+        return (Speaker.agents.map(\.agentName) + Prefs.localNameHistory + ["Qwen"])
+            .filter { seen.insert($0.lowercased()).inserted }
+            .sorted { $0.count > $1.count }
+            .map { NSRegularExpression.escapedPattern(for: $0) }
+            .joined(separator: "|")
+    }
+    @MainActor private static var regexCache: [String: NSRegularExpression] = [:]
+    @MainActor private static func cached(_ pattern: String, _ options: NSRegularExpression.Options) -> NSRegularExpression {
+        if let r = regexCache[pattern] { return r }
+        let r = try! NSRegularExpression(pattern: pattern, options: options)
+        regexCache[pattern] = r
+        return r
+    }
+
+    /// "@Name", "@all" or "@everyone". A name ends where no letter, digit, underscore or hyphen
+    /// follows, so "@GPT-OSS" is not a mention of GPT.
+    @MainActor static var mentionRegex: NSRegularExpression {
+        cached(#"@("# + nameAlternation() + #"|all|everyone)(?![\w-])"#, [.caseInsensitive])
+    }
 
     static func mentions(in text: String) -> [String] {
         let ns = text as NSString
@@ -537,15 +569,19 @@ final class Orchestrator: ObservableObject {
         agent == .gemini && Prefs.geminiViaAntigravity ? Prefs.promptChars(agent) * 3 / 5 : Prefs.promptChars(agent)
     }
 
-    static let strictBriefRegex = try! NSRegularExpression(
-        pattern: #"^[ \t>*_-]*@(Claude|Gemini|Mistral|Qwen)[*_]*[ \t]*:"#, options: [.anchorsMatchLines, .caseInsensitive])
-    static let briefRegex = try! NSRegularExpression(
-        pattern: #"^[ \t>*_-]*@(Claude|Gemini|Mistral|Qwen)\b[*_]*[ \t]*:?"#, options: [.anchorsMatchLines, .caseInsensitive])
+    /// "@Name:" at the start of a line, for the seats' names (the local model's name is a
+    /// setting). Built once per set of names.
+    @MainActor static func briefRegex(strict: Bool) -> NSRegularExpression {
+        let names = nameAlternation()
+        let pattern = strict ? #"^[ \t>*_-]*@("# + names + #")[*_]*[ \t]*:"#
+                             : #"^[ \t>*_-]*@("# + names + #")(?![\w-])[*_]*[ \t]*:?"#
+        return cached(pattern, [.anchorsMatchLines, .caseInsensitive])
+    }
 
     /// Sections of a message that start with "@Name:" on their own line, keyed by model.
     static func briefs(in text: String, strict: Bool = false) -> [(Speaker, String)] {
         let ns = text as NSString
-        let ms = (strict ? strictBriefRegex : briefRegex).matches(in: text, range: NSRange(location: 0, length: ns.length))
+        let ms = briefRegex(strict: strict).matches(in: text, range: NSRange(location: 0, length: ns.length))
         var out: [(Speaker, String)] = []
         for (i, m) in ms.enumerated() {
             let who = Speaker.from(name: ns.substring(with: m.range(at: 1)))
@@ -852,6 +888,7 @@ final class Orchestrator: ObservableObject {
         case .gemini: return "Install it with `npm install -g @google/gemini-cli`, then run `gemini` once to sign in."
         case .claude: return "Install Claude Code from claude.com/claude-code."
         case .mistral: return "Install Mistral Vibe (`uv tool install mistral-vibe`)."
+        case .gpt: return "Install Codex (`npm install -g @openai/codex` or `brew install codex`), then run `codex login`."
         case .local: return ""
         default: return ""
         }
@@ -998,7 +1035,7 @@ final class Orchestrator: ObservableObject {
     }
 
     func revert(_ sha: String) {
-        guard let repo, !running else { return }
+        guard let repo, !running, isGitRepo else { return }
         if workTreeBusy { banner = "Another window is running in this repository; revert after it finishes."; return }
         holdTree()
         Task {

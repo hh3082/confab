@@ -287,7 +287,11 @@ struct GraphColumn: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            if s.isAgent {
+            if s == .gpt {
+                Text("GPT takes part in discussion only; it does not edit files.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.ink2)
+            } else if s.isAgent {
                 Toggle("May edit files in Edit mode (only one block can)", isOn: Binding(
                     get: { o.graph.editor == s },
                     set: { on in o.graph.editor = on ? s : (o.graph.editor == s ? nil : o.graph.editor) }))
@@ -416,12 +420,17 @@ private struct AddStrip: View {
                     .foregroundStyle(Theme.chalk3)
                 Spacer(minLength: 0)
             } else {
-                Text("Add")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.chalk2)
-                // All four chips fit at the 360 pt minimum column width (about 300 pt).
-                HStack(spacing: 6) {
-                    ForEach(missing, id: \.self) { s in chip(s).fixedSize() }
+                // Four chips with their plus signs fit at the 360 pt minimum column width (about
+                // 300 pt); five do not, so the strip drops the "Add" label and then the plus signs.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Add")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.chalk2)
+                        chips(missing, plus: true)
+                    }
+                    chips(missing, plus: true)
+                    chips(missing, plus: false)
                 }
                 Spacer(minLength: 0)
             }
@@ -434,17 +443,23 @@ private struct AddStrip: View {
         .overlay(alignment: .top) { Rectangle().fill(Theme.boardHairline).frame(height: 0.5) }
     }
 
-    private func chip(_ s: Speaker) -> some View {
+    private func chips(_ ms: [Speaker], plus: Bool) -> some View {
+        HStack(spacing: plus ? 6 : 4) {
+            ForEach(ms, id: \.self) { s in chip(s, plus: plus).fixedSize() }
+        }
+    }
+
+    private func chip(_ s: Speaker, plus: Bool) -> some View {
         Button {
             g.add(s, at: g.freeSpot())
             hint = nil
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
+                if plus { Image(systemName: "plus").font(.system(size: 9, weight: .semibold)) }
                 Text(s.agentName).font(.system(size: 11.5, weight: .medium))
             }
             .foregroundStyle(s.chalk)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, plus ? 9 : 7)
             .frame(height: 22)
             .background(Capsule().fill(s.chalk.opacity(0.08)))
             .overlay(Capsule().strokeBorder(s.chalk.opacity(0.5), lineWidth: 0.75))

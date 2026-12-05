@@ -51,7 +51,10 @@ enum AgentFactory {
             // plan = read-only; auto_edit = file edits auto-approved, shell still needs approval.
             args += ["--approval-mode", mode == .discuss ? "plan" : "auto_edit"]
             if !model.isEmpty { args += ["-m", model] }
-            return AgentCommand(executable: "gemini", arguments: args + extra, env: Shell.environment())
+            // A key saved in setup or Settings; without one the CLI uses its own saved sign-in.
+            var env: [String: String] = [:]
+            if let key = Keychain.get(account: "gemini-api-key"), !key.isEmpty { env["GEMINI_API_KEY"] = key }
+            return AgentCommand(executable: "gemini", arguments: args + extra, env: Shell.environment(adding: env))
 
         case .mistral:
             // The default (Rust) Vibe harness accepts -p but not --prompt-file.
@@ -68,15 +71,63 @@ enum AgentFactory {
             return AgentCommand(executable: "vibe", arguments: args + extra,
                                 env: Shell.environment(adding: env), stdin: Data(prompt.utf8))
 
+        case .gpt:
+            // GPT takes part in discussion only: the sandbox is read-only in every mode, and the
+            // graph never makes GPT the editor. The user's config.toml is ignored and the provider
+            // pinned to OpenAI, so a Codex set up for another server still reaches GPT; the sign-in
+            // (ChatGPT or API key, from `codex login`) is shared with the user's own Codex.
+            // Browser, computer and app tools stay off. The prompt goes on stdin ("-").
+            var args = ["exec", "--json", "--ignore-user-config", "-c", "model_provider=\"openai\"",
+                        "--ephemeral", "--skip-git-repo-check", "-C", repo.path, "-s", "read-only"]
+            for f in ["browser_use", "browser_use_external", "computer_use", "apps"] { args += ["--disable", f] }
+            if !model.isEmpty { args += ["-m", model] }
+            return AgentCommand(executable: "codex", arguments: args + AgentFactory.safeCodexArgs(extra) + ["-"],
+                                env: Shell.environment(removing: ["OPENAI_BASE_URL"]),
+                                stdin: Data(prompt.utf8))
+
         default:
             fatalError("no CLI for \(agent)")
         }
+    }
+
+    /// Extra Codex arguments from Settings, by allowlist: --model, --search, and -c
+    /// for the reasoning settings. Everything else is dropped, so nothing typed there can change
+    /// the sandbox, the approval policy, the provider, tools or files Codex writes.
+    static func safeCodexArgs(_ a: [String]) -> [String] {
+        let configKeys: Set<String> = ["model_reasoning_effort", "model_reasoning_summary", "model_verbosity",
+                                       "hide_agent_reasoning", "show_raw_agent_reasoning"]
+        func allowedConfig(_ v: String) -> Bool {
+            let k = v.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            return v.contains("=") && configKeys.contains(k)
+        }
+        var out: [String] = []
+        var i = 0
+        while i < a.count {
+            let x = a[i]
+            let next = i + 1 < a.count ? a[i + 1] : nil
+            if x == "--search" {
+                out.append(x); i += 1
+            } else if (x == "-m" || x == "--model"), let v = next, !v.hasPrefix("-") {
+                out += [x, v]; i += 2
+            } else if x.hasPrefix("--model=") {
+                out.append(x); i += 1
+            } else if (x == "-c" || x == "--config"), let v = next, allowedConfig(v) {
+                out += [x, v]; i += 2
+            } else if x.hasPrefix("--config="), allowedConfig(String(x.dropFirst("--config=".count))) {
+                out.append(x); i += 1
+            } else {
+                i += 1   // dropped (with a value that follows a dropped option, if it is not an option)
+                if x.hasPrefix("-"), !x.contains("="), let v = next, !v.hasPrefix("-") { i += 1 }
+            }
+        }
+        return out
     }
 
     @MainActor static func parser(for agent: Speaker) -> StreamParser {
         switch agent {
         case .claude: return ClaudeParser()
         case .gemini: return GeminiParser()
+        case .gpt: return CodexParser()
         default: return VibeParser()
         }
     }
@@ -87,6 +138,7 @@ enum AgentFactory {
         case .gemini where Prefs.geminiViaAntigravity: return "Open the Antigravity app and make sure you are signed in."
         case .gemini: return "Open Terminal and run `gemini` once to sign in with your Google account (choose Login with Google; Workspace/Enterprise accounts may also need GOOGLE_CLOUD_PROJECT set)."
         case .mistral: return "Open Terminal and run `vibe --setup`, or store a Mistral API key in Roundtable Settings."
+        case .gpt: return "Open Terminal and run `codex login` (ChatGPT account), or `codex login --with-api-key`."
         default: return ""
         }
     }
@@ -248,6 +300,62 @@ final class VibeParser: StreamParser {
             activity = name
         } else if type == "error" || o["error"] != nil {
             error = (o["message"] as? String) ?? (o["error"] as? String) ?? "Vibe reported an error."
+        }
+    }
+}
+
+// MARK: - Codex (exec --json: thread, turn and item events, one JSON object per line)
+
+final class CodexParser: StreamParser {
+    private var order: [String] = []
+    private var texts: [String: String] = [:]
+    private(set) var activity: String?
+    private(set) var error: String?
+    /// A top-level error that is not a reconnect notice; reported only if the turn then fails.
+    private var lastError: String?
+
+    var liveText: String { order.compactMap { texts[$0] }.filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    var finalText: String? {
+        // The last agent message is the reply; earlier ones narrate the work.
+        order.reversed().compactMap { texts[$0] }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    func consume(_ line: String) {
+        guard let o = json(line), let type = o["type"] as? String else { return }
+        switch type {
+        case "item.started", "item.updated", "item.completed":
+            guard let item = o["item"] as? [String: Any], let kind = item["type"] as? String else { return }
+            let id = (item["id"] as? String) ?? UUID().uuidString
+            switch kind {
+            case "agent_message":
+                if texts[id] == nil { order.append(id) }
+                texts[id] = (item["text"] as? String) ?? ""
+                activity = nil
+            case "reasoning":
+                activity = "thinking"
+            case "command_execution":
+                let cmd = (item["command"] as? String) ?? ""
+                activity = cmd.isEmpty ? "running a command" : "running \(cmd.prefix(80))"
+            case "file_change":
+                activity = "reading files"
+            case "web_search":
+                let q = (item["query"] as? String) ?? ""
+                activity = q.isEmpty ? "web search" : "web search \(q.prefix(80))"
+            case "mcp_tool_call":
+                activity = (item["tool"] as? String) ?? "tool"
+            case "todo_list":
+                activity = "planning"
+            default:
+                break   // "error" items are warnings (for instance, unknown model metadata)
+            }
+        case "error":
+            let m = (o["message"] as? String) ?? "Codex reported an error."
+            if m.hasPrefix("Reconnecting") { activity = m } else { lastError = m }
+        case "turn.failed":
+            let e = o["error"] as? [String: Any]
+            error = (e?["message"] as? String) ?? lastError ?? "Codex reported that the turn failed."
+        default:
+            break
         }
     }
 }

@@ -23,8 +23,12 @@ struct AppCommands: Commands {
     @FocusedObject private var focusedWS: WindowState?
     /// Actions look up the front window when they run (menu closures can be stale); the focused
     /// objects only keep the menus' checkmarks and lists current.
-    private var o: Orchestrator? { FrontWindow.current?.o ?? focusedO }
-    private var ws: WindowState? { FrontWindow.current?.ws ?? focusedWS }
+    /// nil while the front window shows setup, so no command acts on the project behind it.
+    private var o: Orchestrator? { ws == nil ? nil : (FrontWindow.current?.o ?? focusedO) }
+    private var ws: WindowState? {
+        let w = FrontWindow.current?.ws ?? focusedWS
+        return w?.setupShown == true ? nil : w
+    }
     @Environment(\.openWindow) private var openWindow
 
     /// Changes when the recent-projects list changes, so the Open Recent menu is rebuilt.
@@ -42,6 +46,12 @@ struct AppCommands: Commands {
     static let textSizes = 12.0...18.0
 
     var body: some Commands {
+        CommandGroup(after: .appSettings) {
+            // Shown in the front window; it beeps if no project window is in front or a run is on.
+            Button("Setup Assistant…") {
+                if let ws { ws.setupRequest += 1 } else { NSSound.beep() }
+            }
+        }
         CommandGroup(after: .newItem) {
             Button("Open Paper…") { openPaper() }
                 .keyboardShortcut("o")
