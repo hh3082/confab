@@ -10,13 +10,13 @@ In ordinary English a confab is a conversation, here among the models about your
 
 As a discussion proceeds in turns, Confab appends every message from the authors and every completed reply from a model to a file called `DISCUSSION.md` in the folder of the paper.
 
-In the interaction graph that the authors draw, an arrow from Claude to Gemini, for instance, means that Claude may *brief* Gemini, that is, address a section of its reply to Gemini. Gemini's reply then goes back to Claude. When two models are joined by arrows in both directions, the two models share a conversation. In a shared conversation, either model can give the other model a turn by writing `@Name` with the name of the other model, and a mention of this form is called an *@mention*.
+In the interaction graph that the authors draw, an arrow from Claude to Gemini with no arrow back, for instance, means that Claude may *brief* Gemini, that is, address a section of its reply to Gemini. Gemini's reply then goes back to Claude. When two models are joined by arrows in both directions, the two models share a conversation instead of briefing each other. In a shared conversation, either model can give the other model a turn by writing `@Name` with the name of the other model, and a mention of this form is called an *@mention*.
 
 In Discuss mode the models read the paper and reply without changing any file, whereas in Edit mode one model, chosen by the authors, may also edit the paper. When the folder of the paper is the root of its own git repository and a turn in Edit mode changes files, Confab uses `latexmk` to compile each affected document that the authors have selected for compiling. Confab then commits the changes in git under the name of the editing model and places a Revert button beside the commit.
 
 Confab typesets the mathematics in the discussion with the copy of `pdflatex` that is installed on the Mac. When the authors copy a selection that contains typeset mathematics, the clipboard receives the LaTeX source of that mathematics.
 
-In addition, Confab shows a short summary of each reply, which Apple's on-device model writes on the Mac. However, Confab quotes verbatim, rather than summarizes, each paragraph in which a model addresses the authors, as well as the statements about unverified claims mentioned above.
+In addition, Confab shows a short summary of each reply, which Apple's on-device model writes on the Mac. Alongside the summary, Confab quotes verbatim each paragraph in which a model writes `@` followed by the author's name, as well as the statements about unverified claims mentioned above.
 
 ## Requirements
 
@@ -68,7 +68,7 @@ Confab provides three preset arrangements of the graph, and the authors can redr
 - **Lead.** One model, called the lead, receives the message and may brief the other models, which reply to the lead.
 - **Lead and reviewer.** Two models, the lead and a reviewer, receive the message and share a conversation, and the lead may also brief the remaining models.
 
-The setting Rounds per loop limits the number of rounds of briefs that each model may send, and the same setting limits the number of additional turns that @mentions may start. Rounds per loop is three by default, and independently of that setting, Confab stops processing a message after 60 turns. The **Stop** command (⌘.) interrupts the models that are running, whereas the **Continue** command (⇧⌘↩) resumes a stopped discussion in Discuss mode, whatever the mode of the window.
+The setting Rounds per loop limits the number of rounds of briefs that each model may send, and the same setting limits the number of additional turns that @mentions may start. Rounds per loop is three by default, and independently of that setting, Confab stops processing a message after 60 turns. The **Stop** command (⌘.) interrupts the models that are running, whereas the **Continue** command (⇧⌘↩) lets the models take further turns without a new message, in Discuss mode whatever the mode of the window. Continue does not resume a reply that Stop interrupted.
 
 Every window opens in Discuss mode, and the authors choose Edit mode separately for each window with the switch above the message field (⇧⌘E). In Edit mode, the model marked as the editor in the graph edits files, while the other models take Discuss turns.
 
