@@ -56,7 +56,7 @@ Setup can be run again from **Confab > Setup Assistant…**, and every setting t
 
 ## How a discussion works
 
-The graph contains a block named **You**, which stands for the authors. A message from the authors goes to every model that is connected to that block. If the message names connected models with `@Name`, the message goes to those models alone, whereas a message that contains `@all` goes to every connected model.
+The graph contains a node named **You**, which stands for the authors. A message from the authors goes to every model that is connected to that node. If the message names connected models with `@Name`, the message goes to those models alone, whereas a message that contains `@all` goes to every connected model.
 
 To brief another model, a model starts a section of its reply with `@Name:` on a line of its own. Once the briefed models have replied, the briefing model takes a further turn, in which it combines the replies of the briefed models.
 
@@ -128,7 +128,7 @@ The package has no test target, and self-checks are instead available as flags o
 - Confab has supported GPT for a short time, and GPT has not yet been tested in a complete discussion.
 - The Antigravity route for Gemini is experimental, because the route depends on undocumented parts of the Antigravity app and may break with an update. The route was tested with version 2.37.0 of the app. The default route for Gemini, however, is the Gemini CLI.
 - Claude, Gemini and Mistral are instructed to edit only the source files of the paper, but Confab does not enforce that instruction for these three models. However, when the folder of the paper is the root of its repository, every file that a turn in Edit mode changes is committed, and each change can therefore be reverted. For the local model, and for Gemini reached through Antigravity, Confab refuses edits to any file other than a source file of the paper.
-- Confab does not check Discuss turns for file changes when models take those turns in parallel, as happens when models are not joined by arrows in both directions or when one model has briefed several others.
+- Confab does not check Discuss turns for file changes when models take those turns in parallel, as happens when models are not joined by edges in both directions or when one model has briefed several others.
 - A summary written by Apple's on-device model can be wrong. Each summary is shown on a card, from which the authors can open the full reply to check the summary.
 - Confab was called Roundtable during development, and the bundle identifier, the cache folder and the notary profile name of Confab still use the name Roundtable. Because the bundle identifier has not changed, settings saved under the name Roundtable carry over to Confab.
 
