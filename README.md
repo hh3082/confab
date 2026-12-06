@@ -10,7 +10,7 @@ In ordinary English a confab is a conversation, here among the models about your
 
 As a discussion proceeds in turns, Confab appends every message from the authors and every completed reply from a model to a file called `DISCUSSION.md` in the folder of the paper.
 
-An arrow from one model to another, with no arrow back, lets the first model *brief* the second, that is, address a section of its reply to it. The second model's reply goes back to the first. Two models with arrows in both directions share a conversation instead, and either can give the other a turn by writing `@Name`, which is called an *@mention*.
+The communication graph is a directed graph with a node for the authors and one for each model. An edge from one model to another, with no edge back, lets the first model *brief* the second, that is, address a section of its reply to it. Two models with edges in both directions share a conversation instead.
 
 In Discuss mode the models read the paper and reply without changing any file, whereas in Edit mode one model, chosen by the authors, may also edit the paper. When the folder of the paper is the root of its own git repository and a turn in Edit mode changes files, Confab uses `latexmk` to compile each affected document that the authors have selected for compiling. Confab then commits the changes in git under the name of the editing model and places a Revert button beside the commit.
 
