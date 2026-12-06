@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Notarize and staple build/Confab.app, then zip it for distribution.
 # One-time setup (asks for an app-specific password from appleid.apple.com):
-#   xcrun notarytool store-credentials roundtable-notary --apple-id <your Apple ID> --team-id 3UQUHXU32R
+#   xcrun notarytool store-credentials roundtable-notary --apple-id <your Apple ID> --team-id <Team ID>
 set -euo pipefail
 cd "$(dirname "$0")"
 PROFILE="${NOTARY_PROFILE:-roundtable-notary}"

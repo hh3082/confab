@@ -55,7 +55,7 @@ struct ChatMessage: Identifiable, Equatable {
     var commitSHA: String? = nil
 }
 
-/// User preferences, stored in UserDefaults (and the Keychain for the Mistral key).
+/// User preferences, stored in UserDefaults (keys for Gemini, Mistral and the local server are in the Keychain).
 enum Prefs {
     static var d: UserDefaults { .standard }
 
@@ -115,7 +115,7 @@ enum Prefs {
         d.object(forKey: "transcriptLimit") as? Int ?? 80_000
     }
 
-    /// OpenAI-compatible base URL for the local model, e.g. http://mac-studio.local:11434/v1
+    /// OpenAI-compatible base URL for the local model, e.g. http://localhost:11434/v1
     static var localURL: String { (d.string(forKey: "local.url") ?? "").trimmingCharacters(in: .whitespaces) }
     static var localModel: String {
         (d.string(forKey: "local.model") ?? "").trimmingCharacters(in: .whitespaces)

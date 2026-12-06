@@ -8,7 +8,7 @@
 # credentials stored once under the profile name in NOTARY_PROFILE (default roundtable-notary, the
 # name stored before the app was renamed):
 #
-#   xcrun notarytool store-credentials roundtable-notary --apple-id <Apple ID> --team-id 3UQUHXU32R
+#   xcrun notarytool store-credentials roundtable-notary --apple-id <Apple ID> --team-id <Team ID>
 #
 # notarytool asks for an app-specific password (made at account.apple.com) and keeps it in the
 # keychain; this script never sees it. The version comes from VERSION and the build number
@@ -26,7 +26,7 @@ if [ -z "$SIGN_ID" ]; then
 fi
 if [ "$SKIP" = 0 ] && ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
   echo "No notarytool credentials under the profile \"$PROFILE\". Store them once with:" >&2
-  echo "  xcrun notarytool store-credentials $PROFILE --apple-id <Apple ID> --team-id 3UQUHXU32R" >&2
+  echo "  xcrun notarytool store-credentials $PROFILE --apple-id <Apple ID> --team-id <Team ID>" >&2
   exit 2
 fi
 

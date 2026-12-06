@@ -40,6 +40,8 @@ struct SettingsView: View {
     @State private var fetchError: String?
     @State private var mistralKey = ""
     @State private var savedKey = false
+    @State private var geminiKey = ""
+    @State private var savedGeminiKey = false
 
     /// One word, not another seat's name, not the user's.
     private func saveLocalName() {
@@ -94,6 +96,16 @@ struct SettingsView: View {
                         Text("Experimental: this uses Antigravity's undocumented local interface, which an Antigravity update can break. Antigravity must be open and signed in. Each Gemini turn starts a conversation in Antigravity titled \"Confab · <paper>\". The paper's .tex source is included in the prompt; in Edit mode Gemini returns search/replace blocks that Confab applies.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if geminiBackend == "cli" {
+                        HStack {
+                            SecureField("Gemini API key (optional)", text: $geminiKey)
+                            Button(savedGeminiKey ? "Saved" : "Save to Keychain") {
+                                Keychain.set(geminiKey, account: "gemini-api-key"); savedGeminiKey = true
+                            }
+                        }
+                        Text("A key stored here is passed to the Gemini CLI as GEMINI_API_KEY; without one, the CLI uses its own sign-in. Saving an empty field removes the key.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     TextField("Extra arguments", text: $geminiArgs)
                 }
                 Section("Mistral (Mistral Vibe CLI)") {
@@ -121,7 +133,7 @@ struct SettingsView: View {
                             .disabled(localName.trimmingCharacters(in: .whitespaces) == Prefs.localName)
                     }
                     if let localNameError { Text(localNameError).font(.caption).foregroundStyle(Theme.danger) }
-                    TextField("Server URL", text: $localURL, prompt: Text("http://mac-studio.local:11434/v1"))
+                    TextField("Server URL", text: $localURL, prompt: Text("http://localhost:11434/v1"))
                     HStack {
                         TextField("Model", text: $localModel, prompt: Text("model id (use Fetch models)"))
                         Menu(fetchedModels.isEmpty ? "Fetch models" : "Choose") {
@@ -194,6 +206,7 @@ struct SettingsView: View {
         .onAppear {
             localKey = Keychain.get(account: "local-api-key") ?? ""
             mistralKey = Keychain.get(account: "mistral-api-key") ?? ""
+            geminiKey = Keychain.get(account: "gemini-api-key") ?? ""
         }
     }
 }
