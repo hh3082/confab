@@ -14,8 +14,6 @@ An arrow from one model to another, with no arrow back, lets the first model *br
 
 In Discuss mode the models read the paper and reply without changing any file, whereas in Edit mode one model, chosen by the authors, may also edit the paper. When the folder of the paper is the root of its own git repository and a turn in Edit mode changes files, Confab uses `latexmk` to compile each affected document that the authors have selected for compiling. Confab then commits the changes in git under the name of the editing model and places a Revert button beside the commit.
 
-Confab typesets the mathematics in the discussion with the copy of `pdflatex` that is installed on the Mac. When the authors copy a selection that contains typeset mathematics, the clipboard receives the LaTeX source of that mathematics.
-
 In addition, Confab shows a short summary of each reply, which Apple's on-device model writes on the Mac. Alongside the summary, Confab quotes verbatim each paragraph in which a model writes `@` followed by the author's name, as well as the statements about unverified claims mentioned above.
 
 ## Requirements
